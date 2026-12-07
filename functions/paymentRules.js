@@ -41,6 +41,7 @@ const MESSAGES = {
     plan_mismatch: "This payment doesn't match the payment plan you started with.",
     month_not_in_schedule: "This month isn't part of your payment schedule.",
     month_already_paid: "This month has already been paid.",
+    plan_unavailable: "Monthly payment plans aren't available from December. Please pay upfront.",
 };
 
 function reject(reason) {
@@ -53,21 +54,53 @@ function monthLabelToKey(label) {
     return String(label).trim().toLowerCase().replace(/ /g, "_");
 }
 
-// Month keys for a plan, starting from the month paymentStartDate falls in
-// *in South Africa*: the server runs in UTC, and near midnight at a month's
-// end UTC is still in the previous month while the student's screen is not.
-function getScheduledMonthKeys(paymentStartDate, paymentPlan) {
-    const count = PLAN_MONTHS[paymentPlan] || 10;
+// The academic year new applications enrol for. Applications without
+// enrolmentYear are legacy (pre-2027). Kept in step with ENROLMENT_YEAR in
+// applicationScripts/feeRules.js and currentEnrolmentYear() in firestore.rules
+// (test/feeParity.test.js checks both).
+const ENROLMENT_YEAR = 2027;
+const LAST_MONTH_INDEX = 10; // November: the academy closes for the year
+
+function monthEntry(year, monthIndex, instalments) {
+    const d = new Date(Date.UTC(year, monthIndex, 1));
+    const label = d.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+    return { key: monthLabelToKey(label), label, instalments };
+}
+
+/**
+ * The months a 6- or 10-month plan is paid in, as [{key, label, instalments}].
+ * The start month is the month paymentStartDate falls in *in South Africa*:
+ * the server runs in UTC, and near midnight at a month's end UTC is still in
+ * the previous month while the student's screen is not.
+ *
+ * - Legacy applications (no whole-number enrolmentYear): N months from the
+ *   start month, one instalment each.
+ * - Enrolment-year applications: the plan starts in January of that year at
+ *   the earliest and the academy closes in November, so instalments that
+ *   would fall after November are all added to November's payment. A start
+ *   after November leaves no monthly schedule (upfront only).
+ */
+function getScheduledMonthKeys(paymentStartDate, paymentPlan, enrolmentYear) {
+    const count = PLAN_MONTHS[paymentPlan];
+    if (!count) return [];
     const parts = new Intl.DateTimeFormat("en-US", { timeZone: TIME_ZONE, year: "numeric", month: "numeric" })
         .formatToParts(new Date(paymentStartDate));
     const year = Number(parts.find((p) => p.type === "year").value);
     const month = Number(parts.find((p) => p.type === "month").value) - 1;
-    const keys = [];
-    for (let i = 0; i < count; i++) {
-        const d = new Date(Date.UTC(year, month + i, 1));
-        keys.push(monthLabelToKey(d.toLocaleString("en-US", { month: "long", year: "numeric", timeZone: "UTC" })));
+
+    if (!Number.isInteger(enrolmentYear)) {
+        const months = [];
+        for (let i = 0; i < count; i++) months.push(monthEntry(year, month + i, 1));
+        return months;
     }
-    return keys;
+
+    // Months counted from January of the enrolment year.
+    const first = Math.max((year - enrolmentYear) * 12 + month, 0);
+    const last = Math.min(first + count - 1, LAST_MONTH_INDEX);
+    const months = [];
+    for (let m = first; m <= last; m++) months.push(monthEntry(enrolmentYear, m, 1));
+    if (months.length > 0) months[months.length - 1].instalments += count - months.length;
+    return months;
 }
 
 // Same clamp as the client: more than 4 subjects is charged as 4.
@@ -178,28 +211,32 @@ function planPaymentUpdate({ application, metadata, paystack, reference, nowIso 
     if (hasStartedInstalments(application) && application.paymentPlan && application.paymentPlan !== paymentPlan) {
         return reject("plan_mismatch");
     }
-    if (paid < monthlyInstalmentCents(subjectCount, paymentPlan)) return reject("amount_mismatch");
 
     const isFirstPayment = metadata.payment_month === "first_payment";
     // A specific month only exists relative to a saved start date; for the
     // first payment the start date may not be saved yet, so it starts now.
     if (!isFirstPayment && !application.paymentStartDate) return reject("month_not_in_schedule");
     const startDate = application.paymentStartDate || nowIso;
-    const schedule = getScheduledMonthKeys(startDate, paymentPlan);
+    const schedule = getScheduledMonthKeys(startDate, paymentPlan, application.enrolmentYear);
+    if (schedule.length === 0) return reject("plan_unavailable");
     const payments = application.payments || {};
     const isPaid = (key) => payments[key] && payments[key].paid === true;
 
-    let monthKey;
+    let month;
     if (isFirstPayment) {
-        monthKey = schedule.find((key) => !isPaid(key));
-        if (!monthKey) return reject("month_already_paid");
+        month = schedule.find((m) => !isPaid(m.key));
+        if (!month) return reject("month_already_paid");
     } else {
-        monthKey = monthLabelToKey(metadata.payment_month || "");
-        if (!schedule.includes(monthKey)) return reject("month_not_in_schedule");
-        if (isPaid(monthKey)) return reject("month_already_paid");
+        const wanted = monthLabelToKey(metadata.payment_month || "");
+        month = schedule.find((m) => m.key === wanted);
+        if (!month) return reject("month_not_in_schedule");
+        if (isPaid(month.key)) return reject("month_already_paid");
     }
+    // November can carry several instalments (see getScheduledMonthKeys).
+    if (paid < month.instalments * monthlyInstalmentCents(subjectCount, paymentPlan)) return reject("amount_mismatch");
+    const monthKey = month.key;
 
-    const allPaid = schedule.every((key) => key === monthKey || isPaid(key));
+    const allPaid = schedule.every((m) => m.key === monthKey || isPaid(m.key));
     const update = {
         paymentPlan,
         tuitionAmount: totalCents / 100,
@@ -210,6 +247,20 @@ function planPaymentUpdate({ application, metadata, paystack, reference, nowIso 
     if (!application.paymentStartDate) update.paymentStartDate = startDate;
     if (allPaid) update.paymentStatus = "fully_paid";
     return { ok: true, update, allPaid };
+}
+
+// What a student owes for one scheduled month (for the monthly reminder), or
+// null when nothing is due: no saved start date, the month isn't in their
+// schedule, or it's already paid.
+function scheduledMonthDue(application, monthKey) {
+    if (!application.paymentStartDate) return null;
+    const month = getScheduledMonthKeys(application.paymentStartDate, application.paymentPlan, application.enrolmentYear)
+        .find((m) => m.key === monthKey);
+    if (!month) return null;
+    const payment = (application.payments || {})[monthKey];
+    if (payment && payment.paid === true) return null;
+    const amountCents = month.instalments * monthlyInstalmentCents(subjectCountOf(application), application.paymentPlan);
+    return { label: month.label, instalments: month.instalments, amountCents };
 }
 
 // Paystack returns the metadata our client attached; accept it as an object
@@ -246,10 +297,12 @@ module.exports = {
     cachedVerificationResult,
     FEES_CENTS,
     PLAN_MONTHS,
+    ENROLMENT_YEAR,
     monthLabelToKey,
     getScheduledMonthKeys,
     subjectTotalCents,
     monthlyInstalmentCents,
     registrationDueCents,
     planPaymentUpdate,
+    scheduledMonthDue,
 };

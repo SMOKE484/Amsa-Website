@@ -1466,39 +1466,30 @@ document.addEventListener('DOMContentLoaded', () => {
             monthlyScheduleCard.style.display = 'block';
             monthlyPaymentGrid.innerHTML = '';
 
-            const monthsCount = paymentPlan === 'sixMonths' ? 6 : 10;
             const feeData = calculateTotalAmount(subjectCount, paymentPlan);
             if (feeData === 0) {
                  console.warn("Total amount is 0, cannot render monthly schedule.");
                  monthlyScheduleCard.style.display = 'none';
                  return;
             }
-            const monthlyAmount = monthsCount > 0 ? (feeData / monthsCount) : 0;
+            const monthlyCents = feeRules.monthlyInstalmentCents(subjectCount, paymentPlan);
 
-            let startDate;
-            if (app.paymentStartDate) {
-                try {
-                    startDate = new Date(app.paymentStartDate);
-                    if (isNaN(startDate.getTime())) {
-                        console.warn("Invalid paymentStartDate found, falling back to current date");
-                        startDate = new Date();
-                    }
-                } catch (e) {
-                    console.error("Error parsing paymentStartDate, falling back to current date:", e);
-                    startDate = new Date();
-                }
-            } else {
-                 console.warn("paymentStartDate not found, falling back to current date.");
-                 startDate = new Date();
+            // The schedule the server enforces: Jan-Nov for enrolment-year
+            // applications (November can carry several instalments), N months
+            // from the start month for legacy ones.
+            const startIso = app.paymentStartDate && !isNaN(new Date(app.paymentStartDate).getTime())
+                ? app.paymentStartDate
+                : new Date().toISOString();
+            const schedule = feeRules.getScheduledMonthKeys(startIso, paymentPlan, app.enrolmentYear);
+            if (schedule.length === 0) {
+                monthlyPaymentGrid.innerHTML = "<p>No monthly schedule: monthly plans aren't available from December, so this learner must pay upfront.</p>";
+                return;
             }
 
-            console.log(`Rendering schedule starting from: ${startDate.toISOString()}`);
-            const monthNames = getMonthNames(monthsCount, startDate);
-
-            console.log("Payments object available in renderMonthlyPaymentSchedule:", app.payments);
-
-            monthNames.forEach((monthName, index) => {
-                const monthKey = monthName.toLowerCase().replace(/ /g, '_');
+            schedule.forEach((month) => {
+                const monthName = month.label;
+                const monthKey = month.key;
+                const monthlyAmount = (monthlyCents * month.instalments) / 100;
 
                 let payment = null;
                 if (app.payments && typeof app.payments === 'object') {
@@ -1518,7 +1509,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     `;
                 } else {
                     paymentDetails = `
-                        <div class="payment-expected">Expected: ${getDueDate(index, startDate)}</div>
+                        <div class="payment-expected">Expected: 15 ${monthName}</div>
+                        ${month.instalments > 1 ? `<div class="payment-expected">Covers ${month.instalments} instalments</div>` : ''}
                     `;
                 }
                 
@@ -1601,11 +1593,9 @@ document.addEventListener('DOMContentLoaded', () => {
                 const freshData = freshSnap.data();
                 const freshPayments = { ...(freshData.payments || {}), [monthKey]: { paid: true } };
                 const plan = freshData.paymentPlan || currentApplication.paymentPlan || 'sixMonths';
-                const count = plan === 'sixMonths' ? 6 : 10;
-                const start = freshData.paymentStartDate ? new Date(freshData.paymentStartDate) : new Date();
-                allPaid = getMonthNames(count, start).every(m =>
-                    freshPayments[m.toLowerCase().replace(/ /g, '_')]?.paid === true
-                );
+                const start = freshData.paymentStartDate || new Date().toISOString();
+                const schedule = feeRules.getScheduledMonthKeys(start, plan, freshData.enrolmentYear);
+                allPaid = schedule.length > 0 && schedule.every(m => freshPayments[m.key]?.paid === true);
             }
             if (allPaid) {
                 updateData.paymentStatus = PAYMENT_STATUS.FULLY_PAID;
@@ -1674,55 +1664,6 @@ document.addEventListener('DOMContentLoaded', () => {
             .join(' ');
     }
     
-    function getMonthNames(monthsCount, startDateInput = new Date()) {
-        let startDate = startDateInput instanceof Date && !isNaN(startDateInput) ? startDateInput : new Date();
-        const monthNames = [];
-
-        for (let i = 0; i < monthsCount; i++) {
-            try {
-                const targetMonth = startDate.getMonth() + i;
-                const targetYear = startDate.getFullYear() + Math.floor(targetMonth / 12);
-                const monthIndexInYear = targetMonth % 12;
-
-                const date = new Date(targetYear, monthIndexInYear, 1);
-                 if (isNaN(date.getTime())) {
-                     console.error(`Invalid date generated for index ${i} from start date ${startDate.toISOString()}`);
-                     monthNames.push("Invalid Month");
-                     continue;
-                 }
-                const monthName = date.toLocaleString('en-US', { month: 'long', year: 'numeric' });
-                monthNames.push(monthName);
-            } catch (e) {
-                 console.error(`Error calculating month name for index ${i}:`, e);
-                 monthNames.push("Error Month");
-            }
-        }
-        console.log(`Generated month names (${monthsCount}) starting ${startDate.toISOString()}:`, monthNames);
-        return monthNames;
-    }
-    
-    function getDueDate(monthIndex, startDateInput = new Date()) {
-         let startDate = startDateInput instanceof Date && !isNaN(startDateInput) ? startDateInput : new Date();
-         try {
-            const targetMonth = startDate.getMonth() + monthIndex;
-            const targetYear = startDate.getFullYear() + Math.floor(targetMonth / 12);
-            const monthIndexInYear = targetMonth % 12;
-
-            const dueDate = new Date(targetYear, monthIndexInYear, 15);
-            if (isNaN(dueDate.getTime())) {
-                console.error(`Invalid due date generated for index ${monthIndex} from start date ${startDate.toISOString()}`);
-                return "Invalid Date";
-            }
-            return dueDate.toLocaleDateString('en-US', {
-                month: 'long',
-                day: 'numeric',
-                year: 'numeric'
-            });
-         } catch(e) {
-             console.error(`Error calculating due date for index ${monthIndex}:`, e);
-             return "Error Date";
-         }
-    }
     
     function createStatusItem(text, dateText, iconClass, color) {
         const statusItem = document.createElement('div');

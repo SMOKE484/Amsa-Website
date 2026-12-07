@@ -67,6 +67,31 @@
         <span id="tenMonthsTotal"></span>
     </div>
 
+    <!-- Dashboard tuition stubs (2027 schedule): plan selector, plan cards
+         with their schedule notes, and the monthly payments list. ui.js
+         finds the containers by class, so the stubs carry those classes. -->
+    <div style="display:none">
+        <div id="tuitionPaymentNotice"></div>
+        <div class="payment-plan-selection">
+            <select id="paymentPlanSelect">
+                <option value="">Select Payment Plan</option>
+                <option value="upfront">Upfront</option>
+                <option value="sixMonths">6 Months</option>
+                <option value="tenMonths">10 Months</option>
+            </select>
+        </div>
+        <div class="payment-options">
+            <div class="payment-cards" id="planCardsStub">
+                <button class="pay-tuition-btn" data-plan="upfront"></button>
+                <p id="sixMonthsNote"></p>
+                <button class="pay-tuition-btn" data-plan="sixMonths"></button>
+                <p id="tenMonthsNote"></p>
+                <button class="pay-tuition-btn" data-plan="tenMonths"></button>
+            </div>
+        </div>
+        <div id="monthlyPayments"></div>
+    </div>
+
     <!-- Minimal DOM stubs required by tripScripts (constants.js reads these
          at module-load time; collectTripFormData()/validateTripForm()
          read .value/.checked off them) -->
@@ -428,6 +453,9 @@
                     }
                 });
             } finally {
+                // A failed assertion must not leave the popup "open" (isProcessing
+                // stuck), or every later payment test fails with "Another payment…".
+                if (paystackConfig && paystackConfig.onClose) paystackConfig.onClose();
                 keys.forEach(k => { window[k] = saved[k]; });
             }
         }
@@ -693,6 +721,228 @@
         );
 
         // ════════════════════════════════════════════════════════════════════════
+        // 2027 SCHEDULE — plans run January to November; months after November
+        // fold into November's payment; from December only upfront is offered.
+        // Docs without enrolmentYear are legacy and keep "N months from start".
+        // ════════════════════════════════════════════════════════════════════════
+
+        // 2 subjects: sixMonths 270000 -> R450/month; tenMonths 300000 -> R300/month.
+        const app2027 = (overrides = {}) => ({ ...approvedApp, enrolmentYear: 2027,
+            paymentStartDate: '2027-07-03T08:00:00.000Z', payments: {}, ...overrides });
+        const monthButtons = () => [...document.querySelectorAll('#monthlyPayments [data-month]')];
+        const monthRow = (label) => {
+            const btn = document.querySelector(`#monthlyPayments [data-month="${label}"]`);
+            assert(btn, `No row for ${label}`);
+            return btn.parentElement;
+        };
+
+        await test(
+            '2027 schedule — a 6-month plan from July shows Jul-Nov, and November asks for 2 instalments',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                generateMonthlyPayments(app2027(), 'sixMonths');
+                const labels = monthButtons().map(b => b.getAttribute('data-month'));
+                assert(JSON.stringify(labels) === JSON.stringify(['July 2027', 'August 2027', 'September 2027', 'October 2027', 'November 2027']),
+                    `Months shown: ${labels}`);
+                assert(monthRow('July 2027').textContent.includes('R450.00'), `July row: ${monthRow('July 2027').textContent}`);
+                const nov = monthRow('November 2027').textContent;
+                assert(nov.includes('R900.00'), `November should cost 2 × R450: ${nov}`);
+                assert(/2 instalments/.test(nov), `November should say it covers 2 instalments: ${nov}`);
+                assert(document.getElementById('monthlyPayments').textContent.includes('R2700.00'), 'The total should still be R2700.00');
+            }
+        );
+
+        await test(
+            '2027 schedule — a legacy (pre-2027) application keeps 6 months from its start month',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                generateMonthlyPayments({ ...approvedApp, paymentStartDate: '2026-11-15T08:00:00.000Z' }, 'sixMonths');
+                const labels = monthButtons().map(b => b.getAttribute('data-month'));
+                assert(JSON.stringify(labels) === JSON.stringify(['November 2026', 'December 2026', 'January 2027', 'February 2027', 'March 2027', 'April 2027']),
+                    `Months shown: ${labels}`);
+            }
+        );
+
+        await test(
+            '2027 schedule — a paid month shows as paid and cannot be paid again',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                generateMonthlyPayments(app2027({ payments: { august_2027: { paid: true } } }), 'sixMonths');
+                const aug = document.querySelector('#monthlyPayments [data-month="August 2027"]');
+                const sep = document.querySelector('#monthlyPayments [data-month="September 2027"]');
+                assert(aug.disabled && aug.textContent.includes('Paid'), `August: disabled=${aug.disabled} "${aug.textContent.trim()}"`);
+                assert(!sep.disabled && sep.textContent.includes('Pay Now'), `September: disabled=${sep.disabled} "${sep.textContent.trim()}"`);
+            }
+        );
+
+        await test(
+            '2027 schedule — paying November opens Paystack for 2 instalments',
+            'live execution',
+            async () => {
+                const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
+                const doc = app2027();
+                await withPaymentMocks(doc, { success: true }, async (m) => {
+                    const opened = await initiateTuitionPayment(doc, 'sixMonths', 'November 2027');
+                    const cfg = m.getConfig();
+                    assert(opened && cfg, 'Paystack was not opened');
+                    assert(cfg.amount === 90000, `Expected 90000 cents, got ${cfg.amount}`);
+                    assert(cfg.metadata.payment_month === 'November 2027', `payment_month: ${cfg.metadata.payment_month}`);
+                    cfg.onClose();
+                });
+                await withPaymentMocks(doc, { success: true }, async (m) => {
+                    await initiateTuitionPayment(doc, 'sixMonths', 'August 2027');
+                    assert(m.getConfig().amount === 45000, `August should be one instalment, got ${m.getConfig().amount}`);
+                    m.getConfig().onClose();
+                });
+            }
+        );
+
+        await test(
+            '2027 schedule — a plan card started in November charges every instalment in one payment',
+            'live execution',
+            async () => {
+                const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
+                const doc = app2027({ paymentStartDate: '2027-11-02T08:00:00.000Z', paymentPlan: 'tenMonths' });
+                await withPaymentMocks(doc, { success: true }, async (m) => {
+                    await initiateTuitionPayment(doc, 'tenMonths', null);
+                    assert(m.getConfig(), 'Paystack was not opened');
+                    assert(m.getConfig().amount === 300000, `Expected 10 × R300 = 300000 cents, got ${m.getConfig().amount}`);
+                    m.getConfig().onClose();
+                });
+                const july = app2027();
+                await withPaymentMocks(july, { success: true }, async (m) => {
+                    await initiateTuitionPayment(july, 'sixMonths', null);
+                    assert(m.getConfig().amount === 45000, `A July start's first payment is one instalment, got ${m.getConfig().amount}`);
+                    m.getConfig().onClose();
+                });
+                // Same rule as the server: it pays the first UNPAID month.
+                const julyToOctPaid = app2027({ payments: { july_2027: { paid: true }, august_2027: { paid: true },
+                    september_2027: { paid: true }, october_2027: { paid: true } } });
+                await withPaymentMocks(julyToOctPaid, { success: true }, async (m) => {
+                    await initiateTuitionPayment(julyToOctPaid, 'sixMonths', null);
+                    assert(m.getConfig().amount === 90000, `Next unpaid month is November (2 instalments), got ${m.getConfig().amount}`);
+                });
+            }
+        );
+
+        await test(
+            '2027 schedule — from December only upfront is offered: no Paystack for a monthly plan, and the reason is shown',
+            'live execution',
+            async () => {
+                const { initiateTuitionPayment, generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                const { updateDashboardUI } = await import('../applicationScripts/ui.js');
+                const doc = app2027({ paymentStartDate: '2027-12-01T08:00:00.000Z', paymentPlan: undefined });
+                await withPaymentMocks(doc, { success: true }, async (m) => {
+                    const opened = await initiateTuitionPayment(doc, 'sixMonths', null);
+                    assert(opened === false && !m.getConfig(), 'Paystack should not open for a monthly plan in December');
+                    assert(/upfront/i.test(m.toasts()), `The student should be told to pay upfront: "${m.toasts()}"`);
+                });
+
+                generateMonthlyPayments(doc, 'sixMonths');
+                assert(monthButtons().length === 0, 'No months should be listed');
+                assert(/upfront/i.test(document.getElementById('monthlyPayments').textContent),
+                    'An empty schedule should explain why and what to do (pay upfront)');
+
+                updateDashboardUI(doc);
+                const btn = (plan) => document.querySelector(`#planCardsStub [data-plan="${plan}"]`);
+                assert(!btn('upfront').disabled, 'Upfront should stay available');
+                assert(btn('sixMonths').disabled && btn('tenMonths').disabled, 'Monthly plan buttons should be disabled');
+                assert(/upfront/i.test(document.getElementById('sixMonthsNote').textContent), `6-month note: "${document.getElementById('sixMonthsNote').textContent}"`);
+                assert(/upfront/i.test(document.getElementById('tenMonthsNote').textContent), `10-month note: "${document.getElementById('tenMonthsNote').textContent}"`);
+                const option = (plan) => document.querySelector(`#paymentPlanSelect option[value="${plan}"]`);
+                assert(option('sixMonths').disabled && option('tenMonths').disabled && !option('upfront').disabled,
+                    'The plan dropdown should only offer upfront');
+
+                // A monthly plan saved (but never paid) before December must not
+                // leave the learner with "pay upfront" and no upfront button.
+                const { checkAndHidePaymentPlan } = await import('../applicationScripts/payments.js');
+                updateDashboardUI({ ...doc, paymentPlan: 'tenMonths' });
+                checkAndHidePaymentPlan({ ...doc, paymentPlan: 'tenMonths' }); // loadDashboardData runs both
+                assert(document.getElementById('planCardsStub').style.display !== 'none',
+                    'The plan cards (with Pay Upfront) should be shown when the saved monthly plan has no months left');
+                assert(!btn('upfront').disabled, 'Upfront should be payable');
+            }
+        );
+
+        await test(
+            '2027 schedule — the plan cards say which months a late joiner pays, and re-enable after December',
+            'live execution',
+            async () => {
+                const { updateDashboardUI } = await import('../applicationScripts/ui.js');
+                updateDashboardUI(app2027({ paymentPlan: undefined }));
+                const six = document.getElementById('sixMonthsNote').textContent;
+                assert(/July/.test(six) && /November/.test(six) && /2 instalments/.test(six), `6-month note: "${six}"`);
+                const btn = (plan) => document.querySelector(`#planCardsStub [data-plan="${plan}"]`);
+                assert(!btn('sixMonths').disabled && !btn('tenMonths').disabled, 'Monthly plans should be available in July');
+                assert(!document.querySelector('#paymentPlanSelect option[value="sixMonths"]').disabled, '6-month option should be available');
+                updateDashboardUI(app2027({ paymentPlan: undefined, paymentStartDate: '2027-01-10T08:00:00.000Z' }));
+                const jan = document.getElementById('sixMonthsNote').textContent;
+                assert(/January/.test(jan) && /June/.test(jan) && !/instalments/.test(jan), `January 6-month note: "${jan}"`);
+            }
+        );
+
+        await test(
+            '2027 schedule — confirming a plan names the months it is paid in, not a flat month count',
+            'live execution',
+            async () => {
+                const { showPaymentPlanConfirmationModal } = await import('../applicationScripts/payments.js');
+                const done = showPaymentPlanConfirmationModal(app2027({ paymentPlan: undefined }), 'sixMonths');
+                const details = document.getElementById('confirmPlanDetails').textContent;
+                document.getElementById('cancelPlanSelection').click();
+                await done;
+                assert(/July 2027 to November 2027/.test(details), `Plan details: "${details}"`);
+                assert(/November 2027 covers 2 instalments/.test(details), `Plan details: "${details}"`);
+                const src = await fetch('../applicationScripts/main.js').then(r => r.text());
+                assert(src.includes('describeSchedule('), 'main.js plan-confirm modal does not describe the schedule');
+            }
+        );
+
+        await test(
+            '2027 schedule — a saved application records its enrolment year',
+            'live execution',
+            async () => {
+                const { preSaveApplication } = await import('../applicationScripts/database.js');
+                const { ENROLMENT_YEAR } = await import('../applicationScripts/feeRules.js');
+                const savedSetDoc = window.firebaseSetDoc;
+                const savedUser = window.firebaseAuth.currentUser;
+                const calls = [];
+                window.firebaseSetDoc = async (ref, data, opts) => { calls.push(data); };
+                window.firebaseAuth.currentUser = { uid: 'student1' };
+                try {
+                    await preSaveApplication({ firstName: 'Jane', selectedSubjects: ['Mathematics'] });
+                } finally {
+                    window.firebaseSetDoc = savedSetDoc;
+                    window.firebaseAuth.currentUser = savedUser;
+                }
+                assert(ENROLMENT_YEAR === 2027, `ENROLMENT_YEAR is ${ENROLMENT_YEAR}`);
+                assert(calls.length === 1 && calls[0].enrolmentYear === 2027, `enrolmentYear written: ${calls[0] && calls[0].enrolmentYear}`);
+            }
+        );
+
+        await test(
+            '2027 schedule — the portal and admin use the shared schedule, not their own month lists',
+            'source verification (admin.js runs in a closure and cannot be imported)',
+            async () => {
+                const payments = await fetch('../applicationScripts/payments.js').then(r => r.text());
+                const admin = await fetch('../scripts/admin.js').then(r => r.text());
+                assert(!/function getMonthNames/.test(payments), 'payments.js still has its own getMonthNames');
+                assert(!/function getMonthNames/.test(admin), 'admin.js still has its own getMonthNames');
+                const body = (name) => {
+                    const start = admin.indexOf(name);
+                    assert(start !== -1, `${name} not found in admin.js`);
+                    return admin.slice(start, admin.indexOf('\n    }\n', start));
+                };
+                assert(body('function renderMonthlyPaymentSchedule').includes('feeRules.getScheduledMonthKeys('),
+                    'renderMonthlyPaymentSchedule does not use feeRules.getScheduledMonthKeys');
+                assert(body('async function markPaymentAsPaid').includes('feeRules.getScheduledMonthKeys('),
+                    'markPaymentAsPaid does not use feeRules.getScheduledMonthKeys');
+            }
+        );
+
+        // ════════════════════════════════════════════════════════════════════════
         // MEDIUM PRIORITY BUGS
         // ════════════════════════════════════════════════════════════════════════
 
@@ -911,7 +1161,7 @@
                 const src = await fetch('../applicationScripts/payments.js').then(r => r.text());
                 const fnStart = src.indexOf('async function handleTuitionPaymentCallback');
                 assert(fnStart !== -1, 'handleTuitionPaymentCallback not found in payments.js');
-                const fnEnd = src.indexOf('\n// Get month names for payment plan', fnStart);
+                const fnEnd = src.indexOf('\n// Shown wherever a monthly plan can', fnStart);
                 assert(fnEnd !== -1, 'Could not find the end of handleTuitionPaymentCallback (the comment after it moved)');
                 const fnBody = src.slice(fnStart, fnEnd === -1 ? fnStart + 3000 : fnEnd);
 

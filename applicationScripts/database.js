@@ -7,7 +7,7 @@ import { uploadFile } from './storage.js';
 import { calculateSubjectFees, generateMonthlyPayments, checkAndHidePaymentPlan } from './payments.js';
 // Import UI functions, assuming updateDashboardUI is now in ui.js
 import { showSection, updateDashboardUI } from './ui.js';
-import { registrationBreakdownCents, formatRands } from './feeRules.js';
+import { registrationBreakdownCents, formatRands, ENROLMENT_YEAR } from './feeRules.js';
 // Import the permission request function from main.js
 import { requestNotificationPermissionAndSaveToken } from './main.js';
 
@@ -55,6 +55,10 @@ export async function preSaveApplication(formData) {
             userId: user.uid,
             status: 'initiated',         // Means "Started but not paid"
             paymentStatus: 'pending',    // Means "Not paid yet"
+            // The academic year this application is for: plans run January to
+            // November of it. firestore.rules only accepts the current year (an
+            // unsubmitted draft from an earlier year moves to it here).
+            enrolmentYear: ENROLMENT_YEAR,
             submittedAt: window.firebaseServerTimestamp ? window.firebaseServerTimestamp() : new Date(),
             updatedAt: window.firebaseServerTimestamp ? window.firebaseServerTimestamp() : new Date()
         };

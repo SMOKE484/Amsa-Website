@@ -6,7 +6,7 @@ const axios = require("axios");
 const crypto = require("crypto");
 const { PDFDocument, StandardFonts, rgb } = require("pdf-lib");
 const {
-    planPaymentUpdate, getScheduledMonthKeys, monthLabelToKey, paymentBelongsTo, parseMetadata, cachedVerificationResult,
+    planPaymentUpdate, scheduledMonthDue, monthLabelToKey, paymentBelongsTo, parseMetadata, cachedVerificationResult,
 } = require("./paymentRules");
 
 admin.initializeApp();
@@ -200,22 +200,13 @@ exports.sendMonthlyPaymentReminders = onSchedule(
                     skipped++; continue;
                 }
 
-                if (!student.paymentStartDate) {
+                // Not started, not scheduled this month, or already paid.
+                const due = scheduledMonthDue(student, currentMonthKey);
+                if (!due) {
                     skipped++; continue;
                 }
-                const schedule = getScheduledMonthKeys(student.paymentStartDate, student.paymentPlan);
-                if (!schedule.includes(currentMonthKey)) {
-                    skipped++; continue;
-                }
-
-                if (student.payments && student.payments[currentMonthKey]?.paid === true) {
-                    skipped++; continue;
-                }
-
-                const planMonths = student.paymentPlan === "sixMonths" ? 6 : 10;
-                const monthlyAmount = student.tuitionAmount
-                    ? `R${(student.tuitionAmount / planMonths).toFixed(2)}`
-                    : "your monthly installment";
+                // November can carry several instalments (2027 schedule).
+                const monthlyAmount = `R${(due.amountCents / 100).toFixed(2)}`;
 
                 const result = await admin.messaging().sendEachForMulticast({
                     tokens: student.pushTokens,

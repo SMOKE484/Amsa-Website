@@ -3,11 +3,13 @@ const { test, describe } = require("node:test");
 const assert = require("node:assert/strict");
 const {
     FEES_CENTS,
+    ENROLMENT_YEAR,
     getScheduledMonthKeys,
     subjectTotalCents,
     monthlyInstalmentCents,
     registrationDueCents,
     planPaymentUpdate,
+    scheduledMonthDue,
 } = require("../paymentRules");
 
 const REG_FEE = 25000; // new learner: R200 registration + R50 student card
@@ -60,17 +62,26 @@ describe("fee table", () => {
     });
 });
 
-describe("getScheduledMonthKeys", () => {
+const keysOf = (schedule) => schedule.map((m) => m.key);
+const instalmentsOf = (schedule) => schedule.map((m) => m.instalments);
+
+describe("getScheduledMonthKeys — legacy (pre-2027) applications", () => {
     test("six and ten month schedules start at the start month", () => {
         const six = getScheduledMonthKeys("2026-03-10T08:00:00.000Z", "sixMonths");
-        assert.deepEqual(six, ["march_2026", "april_2026", "may_2026", "june_2026", "july_2026", "august_2026"]);
+        assert.deepEqual(keysOf(six), ["march_2026", "april_2026", "may_2026", "june_2026", "july_2026", "august_2026"]);
         const ten = getScheduledMonthKeys("2026-03-10T08:00:00.000Z", "tenMonths");
         assert.equal(ten.length, 10);
-        assert.equal(ten[9], "december_2026");
+        assert.equal(ten[9].key, "december_2026");
+    });
+
+    test("each month has a key, the label the student sees, and one instalment", () => {
+        const six = getScheduledMonthKeys("2026-03-10T08:00:00.000Z", "sixMonths");
+        assert.deepEqual(six[0], { key: "march_2026", label: "March 2026", instalments: 1 });
+        assert.deepEqual(instalmentsOf(six), [1, 1, 1, 1, 1, 1]);
     });
 
     test("rolls over into the next year", () => {
-        const keys = getScheduledMonthKeys("2026-11-15T08:00:00.000Z", "sixMonths");
+        const keys = keysOf(getScheduledMonthKeys("2026-11-15T08:00:00.000Z", "sixMonths"));
         assert.deepEqual(keys, ["november_2026", "december_2026", "january_2027", "february_2027", "march_2027", "april_2027"]);
     });
 
@@ -78,7 +89,101 @@ describe("getScheduledMonthKeys", () => {
         // 23:30 UTC on 31 March is already 1 April in Johannesburg (UTC+2),
         // which is the month the student saw on their screen.
         const keys = getScheduledMonthKeys("2026-03-31T23:30:00.000Z", "sixMonths");
-        assert.equal(keys[0], "april_2026");
+        assert.equal(keys[0].key, "april_2026");
+    });
+
+    test("an enrolmentYear that isn't a whole number is treated as legacy", () => {
+        for (const year of ["2027", null, undefined, 2027.5]) {
+            const keys = keysOf(getScheduledMonthKeys("2026-11-15T08:00:00.000Z", "sixMonths", year));
+            assert.equal(keys[0], "november_2026", `enrolmentYear ${year}`);
+            assert.equal(keys.length, 6, `enrolmentYear ${year}`);
+        }
+    });
+
+    test("upfront or an unknown plan has no monthly schedule", () => {
+        assert.deepEqual(getScheduledMonthKeys("2026-03-10T08:00:00.000Z", "upfront"), []);
+        assert.deepEqual(getScheduledMonthKeys("2026-03-10T08:00:00.000Z", "weekly", 2027), []);
+    });
+});
+
+describe("getScheduledMonthKeys — 2027 academic year (January to November)", () => {
+    const at = (iso, plan) => getScheduledMonthKeys(iso, plan, 2027);
+
+    test("the enrolment year is 2027", () => {
+        assert.equal(ENROLMENT_YEAR, 2027);
+    });
+
+    test("a January start: 6 months = Jan-Jun, 10 months = Jan-Oct, one instalment each", () => {
+        const six = at("2027-01-15T08:00:00.000Z", "sixMonths");
+        assert.deepEqual(keysOf(six), ["january_2027", "february_2027", "march_2027", "april_2027", "may_2027", "june_2027"]);
+        assert.deepEqual(instalmentsOf(six), [1, 1, 1, 1, 1, 1]);
+        const ten = at("2027-01-15T08:00:00.000Z", "tenMonths");
+        assert.equal(ten[0].key, "january_2027");
+        assert.equal(ten[9].key, "october_2027");
+        assert.deepEqual(instalmentsOf(ten), [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    });
+
+    test("enrolling before 2027 (September or December 2026) starts the plan in January 2027", () => {
+        for (const iso of ["2026-09-10T08:00:00.000Z", "2026-12-07T08:00:00.000Z"]) {
+            const six = at(iso, "sixMonths");
+            assert.equal(six[0].key, "january_2027", iso);
+            assert.equal(six[5].key, "june_2027", iso);
+        }
+    });
+
+    test("6 months from June fits exactly: Jun-Nov, nothing folded", () => {
+        const six = at("2027-06-03T08:00:00.000Z", "sixMonths");
+        assert.deepEqual(keysOf(six), ["june_2027", "july_2027", "august_2027", "september_2027", "october_2027", "november_2027"]);
+        assert.deepEqual(instalmentsOf(six), [1, 1, 1, 1, 1, 1]);
+    });
+
+    test("6 months from July: Jul-Nov, and November pays 2 instalments", () => {
+        const six = at("2027-07-03T08:00:00.000Z", "sixMonths");
+        assert.deepEqual(keysOf(six), ["july_2027", "august_2027", "september_2027", "october_2027", "november_2027"]);
+        assert.deepEqual(instalmentsOf(six), [1, 1, 1, 1, 2]);
+        assert.deepEqual(six[4], { key: "november_2027", label: "November 2027", instalments: 2 });
+    });
+
+    test("10 months from February fits exactly; from March, November pays 2", () => {
+        const feb = at("2027-02-03T08:00:00.000Z", "tenMonths");
+        assert.equal(feb.length, 10);
+        assert.equal(feb[9].key, "november_2027");
+        assert.equal(feb[9].instalments, 1);
+        const mar = at("2027-03-03T08:00:00.000Z", "tenMonths");
+        assert.equal(mar.length, 9);
+        assert.equal(mar[8].key, "november_2027");
+        assert.equal(mar[8].instalments, 2);
+    });
+
+    test("10 months from July: Jul-Nov, and November absorbs all 6 extra instalments", () => {
+        assert.deepEqual(instalmentsOf(at("2027-07-20T08:00:00.000Z", "tenMonths")), [1, 1, 1, 1, 6]);
+    });
+
+    test("starting in November: one payment of every instalment", () => {
+        assert.deepEqual(at("2027-11-02T08:00:00.000Z", "sixMonths"), [{ key: "november_2027", label: "November 2027", instalments: 6 }]);
+        assert.deepEqual(at("2027-11-02T08:00:00.000Z", "tenMonths"), [{ key: "november_2027", label: "November 2027", instalments: 10 }]);
+    });
+
+    test("starting in December 2027 or later: no monthly plan (upfront only)", () => {
+        assert.deepEqual(at("2027-12-01T08:00:00.000Z", "sixMonths"), []);
+        assert.deepEqual(at("2027-12-01T08:00:00.000Z", "tenMonths"), []);
+        assert.deepEqual(at("2028-01-10T08:00:00.000Z", "sixMonths"), []);
+    });
+
+    test("uses South African time: 23:30 UTC on 30 June is already July", () => {
+        const six = at("2027-06-30T23:30:00.000Z", "sixMonths");
+        assert.equal(six[0].key, "july_2027");
+        assert.equal(six[six.length - 1].instalments, 2);
+    });
+
+    test("the instalments always add up to the plan length", () => {
+        for (let month = 0; month < 11; month++) {
+            for (const [plan, n] of [["sixMonths", 6], ["tenMonths", 10]]) {
+                const iso = new Date(Date.UTC(2027, month, 10, 8)).toISOString();
+                const total = instalmentsOf(at(iso, plan)).reduce((a, b) => a + b, 0);
+                assert.equal(total, n, `${plan} from month ${month + 1}`);
+            }
+        }
     });
 });
 
@@ -321,6 +426,108 @@ describe("planPaymentUpdate — tuition, instalments", () => {
         const r = plan({ application: app({ paymentStartDate: undefined }), metadata: meta("April 2026"), amount: monthly });
         assert.equal(r.ok, false);
         assert.equal(r.reason, "month_not_in_schedule");
+    });
+});
+
+describe("planPaymentUpdate — tuition, 2027 instalments (January to November)", () => {
+    // 2 subjects, sixMonths: 270000 total -> 45000 per month; tenMonths: 30000.
+    const monthly = 45000;
+    const app = (start, overrides = {}) => approvedApp({ enrolmentYear: 2027, paymentPlan: "sixMonths", paymentStartDate: start, ...overrides });
+    const meta = (month, planName = "sixMonths") => ({ payment_type: "tuition_fees", payment_plan: planName, payment_month: month });
+    const JULY = "2027-07-03T08:00:00.000Z";
+    const NOW27 = "2027-08-01T08:00:00.000Z";
+
+    test("November on a Jul-Nov plan costs 2 instalments: 1 is rejected", () => {
+        const r = plan({ application: app(JULY), metadata: meta("November 2027"), amount: monthly, nowIso: NOW27 });
+        assert.equal(r.ok, false);
+        assert.equal(r.reason, "amount_mismatch");
+        const short = plan({ application: app(JULY), metadata: meta("November 2027"),
+            amount: 2 * monthly - 1, nowIso: NOW27 });
+        assert.equal(short.reason, "amount_mismatch", "one cent short of 2 instalments");
+    });
+
+    test("November on a Jul-Nov plan, paid with 2 instalments, is recorded", () => {
+        const r = plan({ application: app(JULY), metadata: meta("November 2027"), amount: 2 * monthly, nowIso: NOW27 });
+        assert.equal(r.ok, true);
+        assert.deepEqual(r.update["payments.november_2027"], { amount: 900, paid: true, paidAt: NOW27, reference: REF });
+        assert.equal(r.allPaid, false, "paying November first does not finish the plan");
+        assert.equal("paymentStatus" in r.update, false);
+    });
+
+    test("the last of the Jul-Nov months marks the student fully paid", () => {
+        const payments = {
+            july_2027: { paid: true }, august_2027: { paid: true }, september_2027: { paid: true }, october_2027: { paid: true },
+        };
+        const r = plan({ application: app(JULY, { payments }), metadata: meta("November 2027"), amount: 2 * monthly, nowIso: NOW27 });
+        assert.equal(r.ok, true);
+        assert.equal(r.allPaid, true);
+        assert.equal(r.update.paymentStatus, "fully_paid");
+    });
+
+    test("a December or 2026 month is not part of a 2027 schedule", () => {
+        for (const month of ["December 2027", "December 2026"]) {
+            const r = plan({ application: app(JULY), metadata: meta(month), amount: monthly, nowIso: NOW27 });
+            assert.equal(r.reason, "month_not_in_schedule", month);
+        }
+    });
+
+    test("the first payment when the plan starts in November costs every instalment", () => {
+        const nov = "2027-11-02T08:00:00.000Z";
+        const r = plan({ application: app(nov), metadata: meta("first_payment", "tenMonths"), amount: 30000 * 10 - 1, nowIso: nov });
+        assert.equal(r.reason, "amount_mismatch");
+        const ok = plan({ application: app(nov), metadata: meta("first_payment", "tenMonths"), amount: 30000 * 10, nowIso: nov });
+        assert.equal(ok.ok, true);
+        assert.equal(ok.update["payments.november_2027"].paid, true);
+        assert.equal(ok.allPaid, true);
+    });
+
+    test("a first payment made in December 2026 is credited to January 2027", () => {
+        const dec = "2026-12-07T08:00:00.000Z";
+        const r = plan({ application: app(undefined), metadata: meta("first_payment"), amount: monthly, nowIso: dec });
+        assert.equal(r.ok, true);
+        assert.equal(r.update["payments.january_2027"].paid, true);
+        assert.equal(r.update.paymentStartDate, dec);
+    });
+
+    test("from December 2027 monthly plans are unavailable, but upfront still works", () => {
+        const dec = "2027-12-01T08:00:00.000Z";
+        for (const [planName, month] of [["sixMonths", "first_payment"], ["tenMonths", "first_payment"], ["sixMonths", "December 2027"]]) {
+            const r = plan({ application: app(dec), metadata: meta(month, planName), amount: 1000000, nowIso: dec });
+            assert.equal(r.ok, false, `${planName} ${month}`);
+            assert.equal(r.reason, "plan_unavailable", `${planName} ${month}`);
+            assert.match(r.message, /upfront/i);
+        }
+        const up = plan({ application: app(dec), metadata: meta("first_payment", "upfront"), amount: 250000, nowIso: dec });
+        assert.equal(up.ok, true);
+    });
+
+    test("a legacy application keeps its December month (6 months from November 2026)", () => {
+        const legacy = approvedApp({ paymentPlan: "sixMonths", paymentStartDate: "2026-11-15T08:00:00.000Z" });
+        const r = plan({ application: legacy, metadata: meta("December 2026"), amount: monthly, nowIso: NOW27 });
+        assert.equal(r.ok, true);
+        assert.equal(r.update["payments.december_2026"].paid, true);
+    });
+});
+
+describe("scheduledMonthDue (monthly reminders)", () => {
+    const july = approvedApp({ enrolmentYear: 2027, paymentPlan: "sixMonths", paymentStartDate: "2027-07-03T08:00:00.000Z" });
+
+    test("an unpaid month in the schedule is due at its instalment count", () => {
+        assert.deepEqual(scheduledMonthDue(july, "august_2027"), { label: "August 2027", instalments: 1, amountCents: 45000 });
+        assert.deepEqual(scheduledMonthDue(july, "november_2027"), { label: "November 2027", instalments: 2, amountCents: 90000 });
+    });
+
+    test("nothing is due for a paid month, a month outside the schedule, or without a start date", () => {
+        assert.equal(scheduledMonthDue({ ...july, payments: { august_2027: { paid: true } } }, "august_2027"), null);
+        assert.equal(scheduledMonthDue(july, "december_2027"), null);
+        assert.equal(scheduledMonthDue(july, "june_2027"), null);
+        assert.equal(scheduledMonthDue({ ...july, paymentStartDate: undefined }, "august_2027"), null);
+        assert.equal(scheduledMonthDue({ ...july, paymentPlan: "upfront" }, "august_2027"), null);
+    });
+
+    test("a legacy application uses its N-months-from-start schedule", () => {
+        const legacy = approvedApp({ paymentPlan: "tenMonths", paymentStartDate: "2026-11-15T08:00:00.000Z" });
+        assert.deepEqual(scheduledMonthDue(legacy, "august_2027"), { label: "August 2027", instalments: 1, amountCents: 30000 });
     });
 });
 

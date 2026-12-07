@@ -66,8 +66,8 @@
     "suite": "node",
     "file": "functions/paymentRules.js",
     "name": "monthly threshold off by one",
-    "from": "if (paid < monthlyInstalmentCents(subjectCount, paymentPlan)) return reject(\"amount_mismatch\");",
-    "to": "if (paid < monthlyInstalmentCents(subjectCount, paymentPlan) - 1) return reject(\"amount_mismatch\");"
+    "from": "if (paid < month.instalments * monthlyInstalmentCents(subjectCount, paymentPlan)) return reject(\"amount_mismatch\");",
+    "to": "if (paid < month.instalments * monthlyInstalmentCents(subjectCount, paymentPlan) - 1) return reject(\"amount_mismatch\");"
   },
   {
     "suite": "node",
@@ -87,28 +87,28 @@
     "suite": "node",
     "file": "functions/paymentRules.js",
     "name": "first payment always first month",
-    "from": "monthKey = schedule.find((key) => !isPaid(key));",
-    "to": "monthKey = schedule[0];"
+    "from": "month = schedule.find((m) => !isPaid(m.key));",
+    "to": "month = schedule[0];"
   },
   {
     "suite": "node",
     "file": "functions/paymentRules.js",
     "name": "drop month-in-schedule check",
-    "from": "if (!schedule.includes(monthKey)) return reject(\"month_not_in_schedule\");",
-    "to": ""
+    "from": "if (!month) return reject(\"month_not_in_schedule\");",
+    "to": "if (!month) month = schedule[schedule.length - 1];"
   },
   {
     "suite": "node",
     "file": "functions/paymentRules.js",
     "name": "drop month already paid check",
-    "from": "if (isPaid(monthKey)) return reject(\"month_already_paid\");",
+    "from": "if (isPaid(month.key)) return reject(\"month_already_paid\");",
     "to": ""
   },
   {
     "suite": "node",
     "file": "functions/paymentRules.js",
     "name": "allPaid never true",
-    "from": "const allPaid = schedule.every((key) => key === monthKey || isPaid(key));",
+    "from": "const allPaid = schedule.every((m) => m.key === monthKey || isPaid(m.key));",
     "to": "const allPaid = false;"
   },
   {

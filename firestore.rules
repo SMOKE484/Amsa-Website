@@ -18,6 +18,7 @@ service cloud.firestore {
         isOwner(userId)
         && isPreSubmission(request.resource.data)
         && !request.resource.data.keys().hasAny(serverOwnedApplicationFields())
+        && request.resource.data.get('enrolmentYear', null) == currentEnrolmentYear()
       );
 
       allow update: if isAdminUser() || (isOwner(userId) && isAllowedStudentUpdate());
@@ -25,6 +26,12 @@ service cloud.firestore {
       // Applications hold payment records; students can't delete them.
       allow delete: if isAdminUser();
     }
+
+    // The academic year new applications enrol for. Applications without
+    // enrolmentYear are legacy (pre-2027). Same value as ENROLMENT_YEAR in
+    // functions/paymentRules.js and applicationScripts/feeRules.js
+    // (functions/test/feeParity.test.js checks this line).
+    function currentEnrolmentYear() { return 2027; }
 
     function isOwner(userId) {
       return request.auth != null && request.auth.uid == userId;
@@ -52,9 +59,13 @@ service cloud.firestore {
       // 2. Saving a push-notification token (main.js getAndSaveToken).
       // 3. Choosing a payment plan, until tuition payments have started.
       let changed = request.resource.data.diff(resource.data).affectedKeys();
+      // (An unsubmitted draft from an earlier year may be moved to the
+      //  current enrolment year, never to any other.)
       return (isPreSubmission(resource.data)
                && isPreSubmission(request.resource.data)
-               && !changed.hasAny(serverOwnedApplicationFields()))
+               && !changed.hasAny(serverOwnedApplicationFields())
+               && (!changed.hasAny(['enrolmentYear'])
+                   || request.resource.data.get('enrolmentYear', null) == currentEnrolmentYear()))
         || changed.hasOnly(['pushTokens', 'updatedAt'])
         || (changed.hasOnly(['paymentPlan', 'paymentStartDate', 'updatedAt'])
              && hasNoTuitionPayments()

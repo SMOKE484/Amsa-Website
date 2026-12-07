@@ -1,7 +1,7 @@
 import { elements } from './constants.js';
 import { showToast } from './utilities.js';
 import { showSection } from './ui.js';
-import { clampSubjectCount, subjectTotalCents, monthlyInstalmentCents, registrationBreakdownCents, upfrontSavingCents, formatRands } from './feeRules.js';
+import { clampSubjectCount, subjectTotalCents, monthlyInstalmentCents, registrationBreakdownCents, upfrontSavingCents, formatRands, scheduleFor, monthLabelToKey, describeSchedule } from './feeRules.js';
 
 // Prices come from feeRules.js, the browser's only fee table (the server
 // re-checks every amount in verifyPaystackPayment).
@@ -416,7 +416,8 @@ export async function initiateTuitionPayment(applicationData, paymentPlan, month
         // Fresh status check — in-memory applicationData may be stale if admin updated while portal was open
         const freshAppRef = window.firebaseDoc(window.firebaseDb, 'applications', applicationData.id);
         const freshAppSnap = await window.firebaseGetDoc(freshAppRef);
-        const currentStatus = freshAppSnap.exists() ? freshAppSnap.data().status : null;
+        const freshData = freshAppSnap.exists() ? freshAppSnap.data() : {};
+        const currentStatus = freshAppSnap.exists() ? freshData.status : null;
         if (currentStatus !== 'approved') {
             throw new Error('Your application must be approved before you can pay tuition fees.');
         }
@@ -438,8 +439,19 @@ export async function initiateTuitionPayment(applicationData, paymentPlan, month
             monthlyAmount = feeCalculation.amount;
             paymentDescription = 'Full tuition fee upfront payment';
         } else {
+            // Which scheduled month this pays: the one chosen, or (plan card)
+            // the first unpaid one. November can carry several instalments.
+            const current = { ...applicationData, ...freshData };
+            const schedule = scheduleFor(current, paymentPlan);
+            if (schedule.length === 0) throw new Error(PLAN_UNAVAILABLE_MESSAGE);
+            const scheduled = month
+                ? schedule.find(m => m.key === monthLabelToKey(month))
+                : schedule.find(m => !checkIfMonthIsPaid(current, m.label));
+            if (!scheduled) throw new Error(month
+                ? `${month} isn't part of your payment schedule. Please refresh the page.`
+                : 'Every month of your plan is already paid.');
             const monthlyCalculation = calculateMonthlyAmount(subjectCount, paymentPlan);
-            monthlyAmount = monthlyCalculation.monthlyAmount;
+            monthlyAmount = monthlyCalculation.monthlyAmount * scheduled.instalments;
             
             // FIX: Handle month parameter properly
             if (!month) {
@@ -611,20 +623,9 @@ async function handleTuitionPaymentCallback(response, applicationData, paymentPl
     }
 }
 
-// Get month names for payment plan
-// *** MODIFIED *** to accept a startDate
-function getMonthNames(monthsCount, startDate = new Date()) {
-    const currentDate = startDate; // Use the provided start date
-    const monthNames = [];
-    
-    for (let i = 0; i < monthsCount; i++) {
-        const date = new Date(currentDate.getFullYear(), currentDate.getMonth() + i, 1);
-        const monthName = date.toLocaleString('en-US', { month: 'long', year: 'numeric' });
-        monthNames.push(monthName);
-    }
-    
-    return monthNames;
-}
+// Shown wherever a monthly plan can't be used (same wording as the server's
+// plan_unavailable message in functions/paymentRules.js).
+export const PLAN_UNAVAILABLE_MESSAGE = "Monthly payment plans aren't available from December. Please pay upfront.";
 
 // Itemise the registration fee in the modal so the R50 student card is
 // never an unexplained extra.
@@ -840,7 +841,8 @@ function showDashboardSection(applicationData) {
     }
 }
 
-// Generate monthly payment buttons based on selected plan - FIXED VERSION
+// Generate the monthly payment rows for the student's schedule (the same
+// schedule the server enforces: feeRules.getScheduledMonthKeys).
 export function generateMonthlyPayments(applicationData, paymentPlan) {
     const monthlyPaymentsContainer = document.getElementById('monthlyPayments');
     if (!monthlyPaymentsContainer) {
@@ -848,8 +850,8 @@ export function generateMonthlyPayments(applicationData, paymentPlan) {
         return;
     }
 
-    // Clear existing content
     monthlyPaymentsContainer.innerHTML = '';
+    monthlyPaymentsContainer.style.display = 'block';
 
     const subjectCount = applicationData.selectedSubjects?.length || 0;
     if (subjectCount === 0) {
@@ -857,61 +859,69 @@ export function generateMonthlyPayments(applicationData, paymentPlan) {
         return;
     }
 
+    const schedule = scheduleFor(applicationData, paymentPlan);
+    if (schedule.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'alert alert-info';
+        empty.textContent = PLAN_UNAVAILABLE_MESSAGE;
+        monthlyPaymentsContainer.appendChild(empty);
+        return;
+    }
+
     const monthlyCalculation = calculateMonthlyAmount(subjectCount, paymentPlan);
     const monthsCount = paymentPlan === 'sixMonths' ? 6 : 10;
+    const last = schedule[schedule.length - 1];
 
-    // *** FIXED *** Get month names starting from the paymentStartDate
-    const startDate = applicationData.paymentStartDate ? new Date(applicationData.paymentStartDate) : new Date();
-    const monthNames = getMonthNames(monthsCount, startDate);
-
-    // Create header
     const header = document.createElement('h4');
     header.textContent = `${monthsCount}-Month Payment Plan`;
     header.style.marginBottom = '20px';
     header.style.color = 'var(--navy)';
     monthlyPaymentsContainer.appendChild(header);
 
-    // Create description
     const description = document.createElement('p');
-    description.textContent = `Pay R${monthlyCalculation.monthlyDisplayAmount} per month for ${monthsCount} months. Click "Pay" for each month when you're ready to make the payment.`;
+    description.textContent = schedule.length === 1
+        ? `Your plan is paid in ${last.label}: all ${last.instalments} instalments of R${monthlyCalculation.monthlyDisplayAmount}, because the academy closes in November.`
+        : `Pay R${monthlyCalculation.monthlyDisplayAmount} per month from ${schedule[0].label} to ${last.label}.`
+            + (last.instalments > 1 ? ` ${last.label} covers ${last.instalments} instalments, because the academy closes in November.` : '')
+            + ' Click "Pay Now" for each month when you\'re ready to pay.';
     description.style.marginBottom = '20px';
     description.style.color = '#666';
     monthlyPaymentsContainer.appendChild(description);
 
     const monthsList = document.createElement('div');
     monthsList.className = 'monthly-payments-list';
-    
-    monthNames.forEach((monthName, index) => {
+
+    let instalmentNumber = 0;
+    schedule.forEach((month) => {
+        const firstInstalment = instalmentNumber + 1;
+        instalmentNumber += month.instalments;
+        const amount = formatRands(monthlyCalculation.monthlyAmount * month.instalments);
+        const coverage = month.instalments > 1
+            ? `Payments ${firstInstalment}–${instalmentNumber} of ${monthsCount} (${month.instalments} instalments)`
+            : `Payment ${firstInstalment} of ${monthsCount}`;
+        const isPaid = checkIfMonthIsPaid(applicationData, month.label);
+
         const monthItem = document.createElement('div');
         monthItem.className = 'month-payment-item';
-        
-        // FIXED: Check if this month is already paid - handle Firebase nested structure
-        const isPaid = checkIfMonthIsPaid(applicationData, monthName);
-        
         monthItem.innerHTML = `
             <div class="month-info">
-                <span class="month-name">${monthName}</span>
-                <span class="month-amount">R${monthlyCalculation.monthlyDisplayAmount}</span>
-                <small>Payment ${index + 1} of ${monthsCount}</small>
+                <span class="month-name">${month.label}</span>
+                <span class="month-amount">${amount}</span>
+                <small>${coverage}</small>
             </div>
-            <button class="btn ${isPaid ? 'btn-success' : 'btn-primary'} pay-month-btn" 
-                    data-month="${monthName}" 
+            <button class="btn ${isPaid ? 'btn-success' : 'btn-primary'} pay-month-btn"
+                    data-month="${month.label}"
                     data-plan="${paymentPlan}"
                     ${isPaid ? 'disabled' : ''}>
                 ${isPaid ? '✓ Paid' : 'Pay Now'}
             </button>
         `;
-        
-        if (isPaid) {
-            monthItem.classList.add('paid');
-        }
-        
+        if (isPaid) monthItem.classList.add('paid');
         monthsList.appendChild(monthItem);
     });
-    
+
     monthlyPaymentsContainer.appendChild(monthsList);
-    
-    // Add total amount display
+
     const totalSection = document.createElement('div');
     totalSection.className = 'payment-total';
     totalSection.style.marginTop = '20px';
@@ -921,16 +931,9 @@ export function generateMonthlyPayments(applicationData, paymentPlan) {
     totalSection.style.textAlign = 'center';
     totalSection.innerHTML = `
         <strong>Total Amount: R${monthlyCalculation.totalDisplayAmount}</strong><br>
-        <small>Monthly: R${monthlyCalculation.monthlyDisplayAmount} × ${monthsCount} months</small>
+        <small>${monthsCount} instalments of R${monthlyCalculation.monthlyDisplayAmount}</small>
     `;
     monthlyPaymentsContainer.appendChild(totalSection);
-
-    // Show the monthly payments container
-    monthlyPaymentsContainer.style.display = 'block';
-    
-    console.log('Monthly payments generated successfully for plan:', paymentPlan);
-    console.log('Full application data for payments:', applicationData);
-    console.log('Payments data specifically:', applicationData.payments);
 }
 
 // Used when we genuinely don't know if a month's payment went through (verification call itself
@@ -1006,6 +1009,10 @@ export function initializePaymentPlanSelection(applicationData) {
 
 // Check and hide payment plan dropdown if plan is already selected
 export function checkAndHidePaymentPlan(applicationData) {
+    const plan = applicationData.paymentPlan;
+    // A saved (never paid) monthly plan with no months left (from December):
+    // keep the plan cards so the learner can pay upfront (see ui.js).
+    if ((plan === 'sixMonths' || plan === 'tenMonths') && scheduleFor(applicationData, plan).length === 0) return;
     if (applicationData.paymentPlan) {
         console.log('Payment plan already selected:', applicationData.paymentPlan);
         hidePaymentPlanDropdown();
@@ -1095,7 +1102,7 @@ export function showPaymentPlanConfirmationModal(applicationData, paymentPlan) {
                     <p>Subjects: ${subjectCount}</p>
                     <p>Monthly Payment: <strong>R${monthlyCalculation.monthlyDisplayAmount}</strong></p>
                     <p>Total Amount: <strong>R${monthlyCalculation.totalDisplayAmount}</strong></p>
-                    <p>Number of Payments: ${months} months</p>
+                    <p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan)) || PLAN_UNAVAILABLE_MESSAGE}</p>
                 </div>
             `;
         }

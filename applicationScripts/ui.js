@@ -3,8 +3,8 @@
 import { elements, subjects } from './constants.js';
 import { updateProgressIndicator } from './utilities.js';
 // Import necessary payment functions used by the UI updates
-import { calculateSubjectFees, calculateMonthlyAmount, generateMonthlyPayments } from './payments.js';
-import { registrationFeeShownCents, upfrontSavingCents, formatRands } from './feeRules.js';
+import { calculateSubjectFees, calculateMonthlyAmount, generateMonthlyPayments, PLAN_UNAVAILABLE_MESSAGE } from './payments.js';
+import { registrationFeeShownCents, upfrontSavingCents, formatRands, scheduleFor, describeSchedule } from './feeRules.js';
 
 /**
  * Shows the specified section and hides others.
@@ -333,10 +333,25 @@ function updatePaymentAmounts(applicationData) {
         if (tenMonthsTotalEl) tenMonthsTotalEl.textContent = `R${tenMonthsFee.displayAmount || '0.00'}`;
         const upfrontSavingEl = document.getElementById('upfrontSaving');
         if (upfrontSavingEl) upfrontSavingEl.textContent = `Save ${formatRands(upfrontSavingCents(count))} compared to the 10-month plan`;
+        updateInstalmentPlanNotes(applicationData);
 
     } catch (error) {
         console.error('Error calculating or updating payment amounts:', error);
         // Optionally update UI to show an error state
+    }
+}
+
+/**
+ * Under each instalment plan card, says which months the learner would pay
+ * in (plans run January to November; late joiners' extra instalments fall in
+ * November), or that the plan isn't available (from December).
+ * @param {object} applicationData - The application data.
+ */
+function updateInstalmentPlanNotes(applicationData) {
+    for (const plan of ['sixMonths', 'tenMonths']) {
+        const note = document.getElementById(`${plan}Note`);
+        if (!note) continue;
+        note.textContent = describeSchedule(scheduleFor(applicationData, plan)) || PLAN_UNAVAILABLE_MESSAGE;
     }
 }
 
@@ -427,8 +442,14 @@ function updatePaymentDisplay(applicationData) {
          return;
      }
 
-    // Extract relevant status and plan info
-    const paymentPlan = applicationData.paymentPlan; // e.g., 'upfront', 'sixMonths', 'tenMonths', or undefined/null
+    // From December an instalment plan has no months left: only upfront.
+    const planUnavailable = (plan) => (plan === 'sixMonths' || plan === 'tenMonths')
+        && scheduleFor(applicationData, plan).length === 0;
+
+    // Extract relevant status and plan info. A saved (never paid) monthly
+    // plan with no months left counts as no plan, so the cards — with Pay
+    // Upfront — are offered instead of a dead end.
+    const paymentPlan = planUnavailable(applicationData.paymentPlan) ? null : applicationData.paymentPlan;
     const isApproved = applicationData.status === 'approved';
     const isFullyPaid = applicationData.paymentStatus === 'fully_paid';
 
@@ -480,6 +501,11 @@ function updatePaymentDisplay(applicationData) {
         }
     }
 
+    const planSelect = document.getElementById('paymentPlanSelect');
+    if (planSelect) {
+        [...planSelect.options].forEach(option => { option.disabled = planUnavailable(option.value); });
+    }
+
     // 4. Update Button States (Enable/disable based on approval and payment status)
     const allPaymentButtons = document.querySelectorAll('.pay-tuition-btn, .pay-month-btn');
     allPaymentButtons.forEach(button => {
@@ -503,8 +529,10 @@ function updatePaymentDisplay(applicationData) {
             }
         }
 
-        button.disabled = disableButton;
-        button.title = disableButton ? (isFullyPaid ? 'All fees paid' : 'Application must be approved') : '';
+        const unavailable = button.classList.contains('pay-tuition-btn') && planUnavailable(button.getAttribute('data-plan'));
+        button.disabled = disableButton || unavailable;
+        button.title = disableButton ? (isFullyPaid ? 'All fees paid' : 'Application must be approved')
+            : (unavailable ? PLAN_UNAVAILABLE_MESSAGE : '');
     });
 }
 

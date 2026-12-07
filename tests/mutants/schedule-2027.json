@@ -1,0 +1,310 @@
+[
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: academy closes in December, not November",
+    "from": "const LAST_MONTH_INDEX = 10;",
+    "to": "const LAST_MONTH_INDEX = 11;"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: extra instalments are dropped, not folded into November",
+    "from": "if (months.length > 0) months[months.length - 1].instalments += count - months.length;",
+    "to": "if (months.length > 0) months[months.length - 1].instalments += 0;"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: extra instalments folded into the first month",
+    "from": "if (months.length > 0) months[months.length - 1].instalments += count - months.length;",
+    "to": "if (months.length > 0) months[0].instalments += count - months.length;"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: plans may start before January of the enrolment year",
+    "from": "const first = Math.max((year - enrolmentYear) * 12 + month, 0);",
+    "to": "const first = (year - enrolmentYear) * 12 + month;"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: plan one month too long before folding",
+    "from": "const last = Math.min(first + count - 1, LAST_MONTH_INDEX);",
+    "to": "const last = Math.min(first + count, LAST_MONTH_INDEX);"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: any truthy enrolmentYear counts (\"2027\" string)",
+    "from": "if (!Number.isInteger(enrolmentYear)) {",
+    "to": "if (!enrolmentYear) {"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: legacy schedule starts a month late",
+    "from": "for (let i = 0; i < count; i++) months.push(monthEntry(year, month + i, 1));",
+    "to": "for (let i = 0; i < count; i++) months.push(monthEntry(year, month + i + 1, 1));"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: upfront / unknown plan gets a 10-month schedule",
+    "from": "const count = PLAN_MONTHS[paymentPlan];\n    if (!count) return [];",
+    "to": "const count = PLAN_MONTHS[paymentPlan] || 10;"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: schedule start month in UTC",
+    "from": "new Intl.DateTimeFormat(\"en-US\", { timeZone: TIME_ZONE, year: \"numeric\", month: \"numeric\" })",
+    "to": "new Intl.DateTimeFormat(\"en-US\", { timeZone: \"UTC\", year: \"numeric\", month: \"numeric\" })"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: no plan_unavailable check",
+    "from": "if (schedule.length === 0) return reject(\"plan_unavailable\");",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: November charged as one instalment",
+    "from": "if (paid < month.instalments * monthlyInstalmentCents(subjectCount, paymentPlan)) return reject(\"amount_mismatch\");",
+    "to": "if (paid < monthlyInstalmentCents(subjectCount, paymentPlan)) return reject(\"amount_mismatch\");"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: first payment always the first scheduled month",
+    "from": "month = schedule.find((m) => !isPaid(m.key));",
+    "to": "month = schedule[0];"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: all-paid check ignores the month being paid",
+    "from": "const allPaid = schedule.every((m) => m.key === monthKey || isPaid(m.key));",
+    "to": "const allPaid = schedule.every((m) => isPaid(m.key));"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: schedule ignores the application's enrolmentYear",
+    "from": "const schedule = getScheduledMonthKeys(startDate, paymentPlan, application.enrolmentYear);",
+    "to": "const schedule = getScheduledMonthKeys(startDate, paymentPlan);"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: enrolment year 2028",
+    "from": "const ENROLMENT_YEAR = 2027;",
+    "to": "const ENROLMENT_YEAR = 2028;"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "reminder: paid month still reminded",
+    "from": "if (payment && payment.paid === true) return null;",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "reminder: November amount is one instalment",
+    "from": "const amountCents = month.instalments * monthlyInstalmentCents(",
+    "to": "const amountCents = monthlyInstalmentCents("
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "reminder: no start date -> schedule from 'now' instead of nothing due",
+    "from": "if (!application.paymentStartDate) return null;\n    const month",
+    "to": "const month"
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser: academy closes in December",
+    "from": "const LAST_MONTH_INDEX = 10;",
+    "to": "const LAST_MONTH_INDEX = 11;"
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser: no November fold",
+    "from": "if (months.length > 0) months[months.length - 1].instalments += count - months.length;",
+    "to": "if (months.length > 0) months[months.length - 1].instalments += 0;"
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser: plans may start before January",
+    "from": "const first = Math.max((year - enrolmentYear) * 12 + month, 0);",
+    "to": "const first = (year - enrolmentYear) * 12 + month;"
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser: start month in the device's/UTC time zone",
+    "from": "const TIME_ZONE = 'Africa/Johannesburg';",
+    "to": "const TIME_ZONE = 'UTC';"
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser: enrolment year 2028",
+    "from": "export const ENROLMENT_YEAR = 2027;",
+    "to": "export const ENROLMENT_YEAR = 2028;"
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser: legacy schedule starts a month late",
+    "from": "for (let i = 0; i < count; i++) months.push(monthEntry(year, month + i, 1));",
+    "to": "for (let i = 0; i < count; i++) months.push(monthEntry(year, month + i + 1, 1));"
+  },
+  {
+    "suite": "node",
+    "file": "firestore.rules",
+    "name": "rules accept 2028",
+    "from": "function currentEnrolmentYear() { return 2027; }",
+    "to": "function currentEnrolmentYear() { return 2028; }"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "scheduleFor ignores enrolmentYear",
+    "from": "return getScheduledMonthKeys(start, paymentPlan, application && application.enrolmentYear);",
+    "to": "return getScheduledMonthKeys(start, paymentPlan);"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "describeSchedule omits the November instalments",
+    "from": "return last.instalments > 1\n        ? `${range}. ${last.label} covers ${last.instalments} instalments, because the academy closes in November.`\n        : range;",
+    "to": "return range;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "Paystack charged one instalment for November",
+    "from": "monthlyAmount = monthlyCalculation.monthlyAmount * scheduled.instalments;",
+    "to": "monthlyAmount = monthlyCalculation.monthlyAmount;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "plan card pays the first month, not the first unpaid one",
+    "from": ": schedule.find(m => !checkIfMonthIsPaid(current, m.label));",
+    "to": ": schedule[0];"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "no December check before opening Paystack",
+    "from": "if (schedule.length === 0) throw new Error(PLAN_UNAVAILABLE_MESSAGE);",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "empty schedule shows nothing",
+    "from": "        empty.textContent = PLAN_UNAVAILABLE_MESSAGE;\n",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "month rows show one instalment's amount",
+    "from": "const amount = formatRands(monthlyCalculation.monthlyAmount * month.instalments);",
+    "to": "const amount = formatRands(monthlyCalculation.monthlyAmount);"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "month rows don't say they cover several instalments",
+    "from": "const coverage = month.instalments > 1",
+    "to": "const coverage = false"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "confirm modal back to a flat month count",
+    "from": "<p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan)) || PLAN_UNAVAILABLE_MESSAGE}</p>",
+    "to": "<p>Number of Payments: ${months} months</p>"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/ui.js",
+    "name": "plan cards never unavailable",
+    "from": "const planUnavailable = (plan) => (plan === 'sixMonths' || plan === 'tenMonths')",
+    "to": "const planUnavailable = (plan) => false && (plan === 'sixMonths' || plan === 'tenMonths')"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/ui.js",
+    "name": "plan dropdown options not disabled",
+    "from": "[...planSelect.options].forEach(option => { option.disabled = planUnavailable(option.value); });",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/ui.js",
+    "name": "unavailable plan buttons left enabled",
+    "from": "button.disabled = disableButton || unavailable;",
+    "to": "button.disabled = disableButton;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/ui.js",
+    "name": "plan-card notes not filled in",
+    "from": "        updateInstalmentPlanNotes(applicationData);\n",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/database.js",
+    "name": "application saved without enrolmentYear",
+    "from": "            enrolmentYear: ENROLMENT_YEAR,\n",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/main.js",
+    "name": "main.js confirm modal back to a flat month count",
+    "from": "<p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan)) || PLAN_UNAVAILABLE_MESSAGE}</p>",
+    "to": "<p>Number of Payments: ${months} months</p>"
+  },
+  {
+    "suite": "browser",
+    "file": "scripts/admin.js",
+    "name": "admin schedule back to its own month list",
+    "from": "const schedule = feeRules.getScheduledMonthKeys(startIso, paymentPlan, app.enrolmentYear);",
+    "to": "const schedule = [];"
+  },
+  {
+    "suite": "browser",
+    "file": "scripts/admin.js",
+    "name": "admin all-paid check back to its own month list",
+    "from": "const schedule = feeRules.getScheduledMonthKeys(start, plan, freshData.enrolmentYear);",
+    "to": "const schedule = [];"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/ui.js",
+    "name": "saved monthly plan with no months left hides Pay Upfront",
+    "from": "const paymentPlan = planUnavailable(applicationData.paymentPlan) ? null : applicationData.paymentPlan;",
+    "to": "const paymentPlan = applicationData.paymentPlan;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "checkAndHidePaymentPlan hides cards for a plan with no months left",
+    "from": "if ((plan === 'sixMonths' || plan === 'tenMonths') && scheduleFor(applicationData, plan).length === 0) return;",
+    "to": ""
+  }
+]

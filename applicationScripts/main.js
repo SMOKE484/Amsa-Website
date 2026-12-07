@@ -8,8 +8,8 @@ import { initializeSignaturePads, clearSignature, clearLearnerSignature, clearPa
 import { handleFileUpload, handleFileDrop } from './storage.js';
 import { checkApplicationStatus, handlePaymentReturn, loadDashboardData, setupApplicationListener,preSaveApplication } from './database.js';
 import { showToast, debounce, setupAutoSave, withErrorHandling } from './utilities.js';
-import { showPaystackPaymentModal, initiateTuitionPayment, generateMonthlyPayments, initializePaymentPlanSelection, checkAndHidePaymentPlan, calculateSubjectFees, calculateMonthlyAmount } from './payments.js';
-import { upfrontSavingCents, formatRands } from './feeRules.js';
+import { showPaystackPaymentModal, initiateTuitionPayment, generateMonthlyPayments, initializePaymentPlanSelection, checkAndHidePaymentPlan, calculateSubjectFees, calculateMonthlyAmount, PLAN_UNAVAILABLE_MESSAGE } from './payments.js';
+import { upfrontSavingCents, formatRands, scheduleFor, describeSchedule } from './feeRules.js';
 
 // Application state management
 const appState = {
@@ -580,7 +580,7 @@ async function showPaymentPlanConfirmationModal(applicationData, paymentPlan) {
                     <p>Subjects: ${subjectCount}</p>
                     <p>Monthly Payment: <strong>R${monthlyCalculation.monthlyDisplayAmount}</strong></p>
                     <p>Total Amount: <strong>R${monthlyCalculation.totalDisplayAmount}</strong></p>
-                    <p>Number of Payments: ${months} months</p>
+                    <p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan)) || PLAN_UNAVAILABLE_MESSAGE}</p>
                 </div>
             `;
         }
