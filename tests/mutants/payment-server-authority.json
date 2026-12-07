@@ -3,8 +3,8 @@
     "suite": "node",
     "file": "functions/paymentRules.js",
     "name": "app fee threshold off by one",
-    "from": "if (paid < FEES_CENTS.application) return reject(\"amount_mismatch\");",
-    "to": "if (paid < FEES_CENTS.application - 1) return reject(\"amount_mismatch\");"
+    "from": "if (paid < fee.total) return reject(\"amount_mismatch\");",
+    "to": "if (paid < fee.total - 1) return reject(\"amount_mismatch\");"
   },
   {
     "suite": "node",
@@ -171,8 +171,8 @@
     "suite": "node",
     "file": "functions/paymentRules.js",
     "name": "fee table changed",
-    "from": "2: { upfront: 210000, sixMonths: 230000, tenMonths: 250000 },",
-    "to": "2: { upfront: 210000, sixMonths: 230000, tenMonths: 240000 },"
+    "from": "2: { upfront: 250000, sixMonths: 270000, tenMonths: 300000 },",
+    "to": "2: { upfront: 250000, sixMonths: 270000, tenMonths: 290000 },"
   },
   {
     "suite": "node",

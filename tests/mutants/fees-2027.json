@@ -1,0 +1,191 @@
+[
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server forgets the student card",
+    "from": "total: registration + studentCard }",
+    "to": "total: registration }"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server 4-subject 10-month price off",
+    "from": "4: { upfront: 430000, sixMonths: 450000, tenMonths: 480000 },",
+    "to": "4: { upfront: 430000, sixMonths: 450000, tenMonths: 470000 },"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server records no student card",
+    "from": "studentCard: fee.studentCard / 100,",
+    "to": "studentCard: 0,"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server records the price, not what was paid",
+    "from": "amount: paid / 100,\n                reference,",
+    "to": "amount: fee.total / 100,\n                reference,"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server drops registration type",
+    "from": "type: fee.type,",
+    "to": "type: \"returning\","
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser 3-subject 10-month price off",
+    "from": "3: { upfront: 360000, sixMonths: 380000, tenMonths: 430000 },",
+    "to": "3: { upfront: 360000, sixMonths: 380000, tenMonths: 420000 },"
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser clamps to 5 subjects",
+    "from": "return Math.min(Math.max(Number(count) || 0, 1), 4);",
+    "to": "return Math.min(Math.max(Number(count) || 0, 1), 5);"
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser rounds instalments down",
+    "from": "return Math.ceil(subjectTotalCents(subjectCount, paymentPlan) / PLAN_MONTHS[paymentPlan]);",
+    "to": "return Math.floor(subjectTotalCents(subjectCount, paymentPlan) / PLAN_MONTHS[paymentPlan]);"
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser forgets the student card",
+    "from": "return { type: 'new', registration, studentCard, total: registration + studentCard };",
+    "to": "return { type: 'new', registration, studentCard, total: registration };"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "legacy registration shown at today's price",
+    "from": "const LEGACY_REGISTRATION_CENTS = 20000;",
+    "to": "const LEGACY_REGISTRATION_CENTS = 25000;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "fully_paid not treated as registered",
+    "from": "|| application.paymentStatus === 'fully_paid';",
+    "to": ";"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "recorded fee ignored",
+    "from": "return typeof recorded === 'number' ? Math.round(recorded * 100) : LEGACY_REGISTRATION_CENTS;",
+    "to": "return LEGACY_REGISTRATION_CENTS;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "unpaid shows legacy fee",
+    "from": "if (!paid) return registrationDueCents(application);",
+    "to": "if (!paid) return LEGACY_REGISTRATION_CENTS;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "saving compared with 6-month plan",
+    "from": "return subjectTotalCents(subjectCount, 'tenMonths') - subjectTotalCents(subjectCount, 'upfront');",
+    "to": "return subjectTotalCents(subjectCount, 'sixMonths') - subjectTotalCents(subjectCount, 'upfront');"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "rands without cents",
+    "from": "return `R${(cents / 100).toFixed(2)}`;",
+    "to": "return `R${(cents / 100).toFixed(0)}`;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "charge registration without card",
+    "from": "amount = fee.total;",
+    "to": "amount = fee.registration;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "Paystack metadata loses card explanation",
+    "from": "+ Student card (AMSA app) ${formatRands(fee.studentCard)}",
+    "to": "+ extra ${formatRands(fee.studentCard)}"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "modal breakdown not filled",
+    "from": "        fillRegistrationFeeBreakdown(applicationData, confirmBtn);\n",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "modal card line shows registration",
+    "from": "setText('appFeeStudentCardAmount', formatRands(fee.studentCard));",
+    "to": "setText('appFeeStudentCardAmount', formatRands(fee.registration));"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "pay button without amount",
+    "from": "confirmBtn.innerHTML = `<i class=\"fas fa-lock\"></i> Pay ${formatRands(fee.total)}`;",
+    "to": "confirmBtn.innerHTML = `<i class=\"fas fa-lock\"></i> Pay`;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "subject fees ignore the plan",
+    "from": "const amount = subjectTotalCents(subjectCount, paymentPlan);",
+    "to": "const amount = subjectTotalCents(subjectCount, 'upfront');"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "monthly amount = total",
+    "from": "const monthly = monthlyInstalmentCents(subjectCount, paymentPlan);",
+    "to": "const monthly = total.amount;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/database.js",
+    "name": "resume button asks for R200",
+    "from": "const payLabel = `<i class=\"fas fa-credit-card\"></i> Pay ${formatRands(fee.total)} Registration Fee`;",
+    "to": "const payLabel = `<i class=\"fas fa-credit-card\"></i> Pay ${formatRands(fee.registration)} Registration Fee`;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/database.js",
+    "name": "resume card does not explain the card",
+    "from": "for your AMSA app student card",
+    "to": "extra"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/ui.js",
+    "name": "dashboard registration fee not shown",
+    "from": "    if (appFeeAmountEl) appFeeAmountEl.textContent = formatRands(registrationFeeShownCents(applicationData));\n",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/ui.js",
+    "name": "dashboard saving not shown",
+    "from": "        if (upfrontSavingEl) upfrontSavingEl.textContent = `Save ${formatRands(upfrontSavingCents(count))} compared to the 10-month plan`;\n",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "pages/applications.html",
+    "name": "comparison table price off",
+    "from": "<td>R3,600</td>",
+    "to": "<td>R3,500</td>"
+  }
+]

@@ -1,38 +1,11 @@
 import { elements } from './constants.js';
 import { showToast } from './utilities.js';
 import { showSection } from './ui.js';
+import { clampSubjectCount, subjectTotalCents, monthlyInstalmentCents, registrationBreakdownCents, upfrontSavingCents, formatRands } from './feeRules.js';
 
-// Fee structure based on the invoice (amounts in cents)
-const FEE_STRUCTURE = {
-    application: {
-        new: 20000, // R200.00 in cents
-        returning: 10000 // R100.00 in cents
-    },
-    subjects: {
-        1: {
-            upfront: 140000,
-            sixMonths: 160000,
-            tenMonths: 200000
-        },
-        2: {
-            upfront: 210000, // R2100.00
-            sixMonths: 230000, // R2300.00
-            tenMonths: 250000 // R2500.00
-        },
-        3: {
-            upfront: 330000,
-            sixMonths: 360000,
-            tenMonths: 380000
-        },
-        4: {
-            upfront: 410000, // R4100.00
-            sixMonths: 430000, // R4300.00
-            tenMonths: 450000 // R4500.00
-        }
-    }
-};
+// Prices come from feeRules.js, the browser's only fee table (the server
+// re-checks every amount in verifyPaystackPayment).
 
-// Payment state management
 const paymentState = {
     isProcessing: false,
     currentPayment: null,
@@ -42,12 +15,11 @@ const paymentState = {
 
 // Calculate subject fees based on count and payment plan
 export function calculateSubjectFees(subjectCount, paymentPlan) {
-    const count = Math.min(Math.max(subjectCount, 1), 4); // Limit to 1-4 subjects
-    const fees = FEE_STRUCTURE.subjects[count];
+    const amount = subjectTotalCents(subjectCount, paymentPlan);
     return {
-        amount: fees[paymentPlan],
-        displayAmount: (fees[paymentPlan] / 100).toFixed(2),
-        subjectCount: count,
+        amount,
+        displayAmount: (amount / 100).toFixed(2),
+        subjectCount: clampSubjectCount(subjectCount),
         paymentPlan: paymentPlan
     };
 }
@@ -55,10 +27,10 @@ export function calculateSubjectFees(subjectCount, paymentPlan) {
 // Calculate monthly amount for installment plans
 export function calculateMonthlyAmount(subjectCount, paymentPlan) {
     const total = calculateSubjectFees(subjectCount, paymentPlan);
-    const months = paymentPlan === 'sixMonths' ? 6 : 10;
+    const monthly = monthlyInstalmentCents(subjectCount, paymentPlan);
     return {
-        monthlyAmount: Math.ceil(total.amount / months),
-        monthlyDisplayAmount: (Math.ceil(total.amount / months) / 100).toFixed(2),
+        monthlyAmount: monthly,
+        monthlyDisplayAmount: (monthly / 100).toFixed(2),
         totalAmount: total.amount,
         totalDisplayAmount: total.displayAmount
     };
@@ -129,13 +101,20 @@ export async function initiatePaystackPayment(applicationData, paymentType = 'ap
         let amount, itemName, metadata;
         
         if (paymentType === 'application') {
-            // Application fee (compulsory for new students)
-            amount = FEE_STRUCTURE.application.new;
-            itemName = 'Alusani Academy Application Fee';
+            // Registration fee (compulsory): new learners also pay for their
+            // AMSA app student card. The server decides what is due.
+            const fee = registrationBreakdownCents(applicationData);
+            amount = fee.total;
+            itemName = 'Alusani Academy Registration Fee';
             metadata = {
                 application_id: applicationData.id,
                 payment_type: 'application_fee',
                 custom_fields: [
+                    {
+                        display_name: "Fee Breakdown",
+                        variable_name: "fee_breakdown",
+                        value: `Registration ${formatRands(fee.registration)} + Student card (AMSA app) ${formatRands(fee.studentCard)}`
+                    },
                     {
                         display_name: "First Name",
                         variable_name: "first_name",
@@ -647,6 +626,20 @@ function getMonthNames(monthsCount, startDate = new Date()) {
     return monthNames;
 }
 
+// Itemise the registration fee in the modal so the R50 student card is
+// never an unexplained extra.
+function fillRegistrationFeeBreakdown(applicationData, confirmBtn) {
+    const fee = registrationBreakdownCents(applicationData);
+    const setText = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+    };
+    setText('appFeeRegistrationAmount', formatRands(fee.registration));
+    setText('appFeeStudentCardAmount', formatRands(fee.studentCard));
+    setText('appFeeTotalAmount', formatRands(fee.total));
+    confirmBtn.innerHTML = `<i class="fas fa-lock"></i> Pay ${formatRands(fee.total)}`;
+}
+
 // Application fee modal (compulsory)
 export function showPaystackPaymentModal(applicationData) {
     return new Promise((resolve) => {
@@ -661,6 +654,8 @@ export function showPaystackPaymentModal(applicationData) {
             resolve(false);
             return;
         }
+
+        fillRegistrationFeeBreakdown(applicationData, confirmBtn);
 
         const handleConfirm = async () => {
             modal.style.display = 'none';
@@ -1088,7 +1083,7 @@ export function showPaymentPlanConfirmationModal(applicationData, paymentPlan) {
                     <p><strong>Upfront Payment Details:</strong></p>
                     <p>Subjects: ${subjectCount}</p>
                     <p>Total Amount: <strong>R${feeCalculation.displayAmount}</strong></p>
-                    <p class="savings-note">💡 Save R400 compared to 10-month plan</p>
+                    <p class="savings-note">💡 Save ${formatRands(upfrontSavingCents(subjectCount))} compared to the 10-month plan</p>
                 </div>
             `;
         } else {
@@ -1139,4 +1134,4 @@ export function showPaymentPlanConfirmationModal(applicationData, paymentPlan) {
 }
 
 // Export for use in other modules
-export { FEE_STRUCTURE, paymentState };
+export { paymentState };

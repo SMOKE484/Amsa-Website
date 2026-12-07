@@ -4,6 +4,7 @@ import { elements, subjects } from './constants.js';
 import { updateProgressIndicator } from './utilities.js';
 // Import necessary payment functions used by the UI updates
 import { calculateSubjectFees, calculateMonthlyAmount, generateMonthlyPayments } from './payments.js';
+import { registrationFeeShownCents, upfrontSavingCents, formatRands } from './feeRules.js';
 
 /**
  * Shows the specified section and hides others.
@@ -284,6 +285,10 @@ function updateTimeline(applicationData) {
 function updatePaymentAmounts(applicationData) {
     const subjectCount = applicationData.selectedSubjects?.length || 0;
 
+    // Registration fee: what this learner paid (or owes), not today's price.
+    const appFeeAmountEl = document.getElementById('appFeeAmountDisplay');
+    if (appFeeAmountEl) appFeeAmountEl.textContent = formatRands(registrationFeeShownCents(applicationData));
+
     // If no subjects, maybe display N/A or default text
     if (subjectCount === 0) {
         console.warn("No subjects selected; payment amounts cannot be calculated.");
@@ -326,6 +331,8 @@ function updatePaymentAmounts(applicationData) {
         if (tenMonthsMonthlyEl) tenMonthsMonthlyEl.textContent = `R${tenMonthsMonthlyCalc.monthlyDisplayAmount || '0.00'}/month`;
         if (sixMonthsTotalEl) sixMonthsTotalEl.textContent = `R${sixMonthsFee.displayAmount || '0.00'}`;
         if (tenMonthsTotalEl) tenMonthsTotalEl.textContent = `R${tenMonthsFee.displayAmount || '0.00'}`;
+        const upfrontSavingEl = document.getElementById('upfrontSaving');
+        if (upfrontSavingEl) upfrontSavingEl.textContent = `Save ${formatRands(upfrontSavingCents(count))} compared to the 10-month plan`;
 
     } catch (error) {
         console.error('Error calculating or updating payment amounts:', error);

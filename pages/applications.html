@@ -503,8 +503,8 @@
 
                         <div class="fee-summary">
                             <div class="fee-card">
-                                <h4>Application Fee</h4>
-                                <div class="fee-amount">R200.00</div>
+                                <h4>Registration Fee</h4>
+                                <div class="fee-amount" id="appFeeAmountDisplay">-</div>
                                 <div class="fee-status paid" id="appFeeStatusBadge">Paid</div>
                             </div>
                             <div class="fee-card">
@@ -541,7 +541,7 @@
                             <p>Choose how you want to pay your tuition fees</p>
                             <select id="paymentPlanSelect" class="form-control" style="max-width: 300px;">
                                 <option value="">Select Payment Plan</option>
-                                <option value="upfront">Upfront Payment (Save R400)</option>
+                                <option value="upfront">Upfront Payment (best price)</option>
                                 <option value="sixMonths">6 Months Installment</option>
                                 <option value="tenMonths">10 Months Installment</option>
                             </select>
@@ -556,7 +556,7 @@
                                     <h5>Upfront Payment</h5>
                                     <div class="payment-amount" id="upfrontAmount">R0.00</div>
                                     <p class="monthly-amount">One-time payment</p>
-                                    <p>Save R400 with upfront payment</p>
+                                    <p id="upfrontSaving">Best price: pay once</p>
                                     <button class="btn btn-primary pay-tuition-btn" data-plan="upfront">
                                         Pay Upfront
                                     </button>
@@ -641,16 +641,18 @@
 <div id="paystackPaymentModal" class="modal" style="display: none;">
     <div class="modal-content">
         <div class="modal-header">
-            <h3>Application Fee Payment</h3>
+            <h3>Registration Fee Payment</h3>
             <span class="close">&times;</span>
         </div>
         <div class="modal-body">
             <div class="payment-info">
-                <p><strong class="payment-amount">Application Fee: R200.00</strong></p>
-                <p class="payment-description">This application fee is compulsory and must be paid to submit your application.</p>
+                <p class="payment-description">The registration fee is compulsory and must be paid to submit your application.</p>
 
                 <div class="fee-breakdown">
-                    <p><small>Annual Registration Fee for First Entering Learners</small></p>
+                    <p><span>Registration fee (new learner)</span> <strong id="appFeeRegistrationAmount">-</strong></p>
+                    <p><span>Student card</span> <strong id="appFeeStudentCardAmount">-</strong></p>
+                    <small style="display:block; margin: -4px 0 8px;">New learners get an AMSA student card for the academy app, so R50 is added to the registration fee.</small>
+                    <p class="payment-amount"><strong>Total</strong> <strong id="appFeeTotalAmount">-</strong></p>
                 </div>
 
                 <div class="payment-security">
@@ -672,7 +674,7 @@
         </div>
         <div class="modal-footer">
             <button id="confirmPaystackPayment" class="btn btn-primary">
-                <i class="fas fa-lock"></i> Pay R200 Application Fee
+                <i class="fas fa-lock"></i> Pay Registration Fee
             </button>
             <button id="cancelPaystackPayment" class="btn btn-secondary">Cancel Application</button>
         </div>
@@ -693,7 +695,7 @@
                 <div class="form-group">
                     <label for="paymentPlanSelect">Payment Plan:</label>
                     <select id="paymentPlanSelect" class="form-control">
-                        <option value="upfront">Upfront Payment (Save R400)</option>
+                        <option value="upfront">Upfront Payment (best price)</option>
                         <option value="sixMonths">6 Months Installment</option>
                         <option value="tenMonths">10 Months Installment</option>
                     </select>
@@ -710,7 +712,7 @@
 
                 <div class="payment-comparison">
                     <small><strong>Payment Plan Comparison:</strong></small>
-                    <table style="width: 100%; margin-top: 10px; font-size: 0.9em;">
+                    <table id="feeComparisonTable" style="width: 100%; margin-top: 10px; font-size: 0.9em;">
                         <thead>
                             <tr>
                                 <th>Subjects</th>
@@ -722,27 +724,27 @@
                         <tbody>
                             <tr>
                                 <td>1 Subject</td>
-                                <td>R1,100</td>
-                                <td>R1,300</td>
-                                <td>R1,500</td>
-                            </tr>
-                            <tr>
-                                <td>2 Subjects</td>
-                                <td>R2,100</td>
-                                <td>R2,300</td>
+                                <td>R2,000</td>
+                                <td>R2,200</td>
                                 <td>R2,500</td>
                             </tr>
                             <tr>
+                                <td>2 Subjects</td>
+                                <td>R2,500</td>
+                                <td>R2,700</td>
+                                <td>R3,000</td>
+                            </tr>
+                            <tr>
                                 <td>3 Subjects</td>
-                                <td>R3,100</td>
-                                <td>R3,300</td>
-                                <td>R3,500</td>
+                                <td>R3,600</td>
+                                <td>R3,800</td>
+                                <td>R4,300</td>
                             </tr>
                             <tr>
                                 <td>4 Subjects</td>
-                                <td>R4,100</td>
                                 <td>R4,300</td>
                                 <td>R4,500</td>
+                                <td>R4,800</td>
                             </tr>
                         </tbody>
                     </table>

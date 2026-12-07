@@ -6,18 +6,21 @@
 // sent by the browser: the price is worked out here from the student's own
 // application document.
 
-// Amounts in cents (what Paystack reports). Keep in sync by hand with
-// FEE_STRUCTURE in applicationScripts/payments.js and dashboard.js,
-// calculateSubjectFees in applicationScripts/main.js (cents), and
-// FEE_STRUCTURE in scripts/admin.js (rands). See CLAUDE.md "Things that must
-// stay in sync".
+// Amounts in cents (what Paystack reports), from AMSA's 2027 fee invoice.
+// The browser's copy is applicationScripts/feeRules.js; test/feeParity.test.js
+// fails if the two disagree. See CLAUDE.md "Things that must stay in sync".
 const FEES_CENTS = {
-    application: 20000,
+    registration: {
+        new: 20000, // first-time learners...
+        studentCard: 5000, // ...also pay R50 for their AMSA app student card
+        returning: 15000,
+        reregistration: 15000, // after being deregistered for non-payment
+    },
     subjects: {
-        1: { upfront: 140000, sixMonths: 160000, tenMonths: 200000 },
-        2: { upfront: 210000, sixMonths: 230000, tenMonths: 250000 },
-        3: { upfront: 330000, sixMonths: 360000, tenMonths: 380000 },
-        4: { upfront: 410000, sixMonths: 430000, tenMonths: 450000 },
+        1: { upfront: 200000, sixMonths: 220000, tenMonths: 250000 },
+        2: { upfront: 250000, sixMonths: 270000, tenMonths: 300000 },
+        3: { upfront: 360000, sixMonths: 380000, tenMonths: 430000 },
+        4: { upfront: 430000, sixMonths: 450000, tenMonths: 480000 },
     },
 };
 
@@ -80,6 +83,17 @@ function monthlyInstalmentCents(subjectCount, paymentPlan) {
     return Math.ceil(subjectTotalCents(subjectCount, paymentPlan) / PLAN_MONTHS[paymentPlan]);
 }
 
+// What the application (registration) fee costs this learner. Every learner
+// is new for now; returning learners (R150, no card) come with re-enrolment.
+function registrationBreakdownCents() {
+    const { new: registration, studentCard } = FEES_CENTS.registration;
+    return { type: "new", registration, studentCard, total: registration + studentCard };
+}
+
+function registrationDueCents() {
+    return registrationBreakdownCents().total;
+}
+
 function subjectCountOf(application) {
     return Array.isArray(application.selectedSubjects) ? application.selectedSubjects.length : 0;
 }
@@ -114,8 +128,19 @@ function planPaymentUpdate({ application, metadata, paystack, reference, nowIso 
         if (application.paymentStatus === "application_paid" || application.paymentStatus === "fully_paid") {
             return reject("already_paid");
         }
-        if (paid < FEES_CENTS.application) return reject("amount_mismatch");
-        const update = { paymentStatus: "application_paid" };
+        const fee = registrationBreakdownCents(application);
+        if (paid < fee.total) return reject("amount_mismatch");
+        const update = {
+            paymentStatus: "application_paid",
+            registrationFee: {
+                type: fee.type,
+                registration: fee.registration / 100,
+                studentCard: fee.studentCard / 100,
+                amount: paid / 100,
+                reference,
+                paidAt: nowIso,
+            },
+        };
         if (PRE_SUBMISSION_STATUSES.includes(application.status)) update.status = "submitted";
         return { ok: true, update, allPaid: false };
     }
@@ -225,5 +250,6 @@ module.exports = {
     getScheduledMonthKeys,
     subjectTotalCents,
     monthlyInstalmentCents,
+    registrationDueCents,
     planPaymentUpdate,
 };

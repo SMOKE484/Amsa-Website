@@ -33,7 +33,7 @@ service cloud.firestore {
     // Fields only the server (or an admin) may write.
     function serverOwnedApplicationFields() {
       return ['payments', 'lastPaymentDate', 'tuitionAmount', 'tuitionPaid',
-              'statusUpdates', 'lastStatusUpdateTimestamp'];
+              'statusUpdates', 'lastStatusUpdateTimestamp', 'registrationFee'];
     }
 
     function isPreSubmission(data) {

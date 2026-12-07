@@ -766,6 +766,12 @@
         </div>
     </div>
 
+    <!-- Fee rules shared with the student portal. Module scripts run before
+         DOMContentLoaded, so admin.js can read window.amsaFeeRules. -->
+    <script type="module">
+        import * as feeRules from "../applicationScripts/feeRules.js";
+        window.amsaFeeRules = feeRules;
+    </script>
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
         import { getAuth, signInWithPopup, GoogleAuthProvider, signOut, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";

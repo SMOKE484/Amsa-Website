@@ -8,7 +8,8 @@ import { initializeSignaturePads, clearSignature, clearLearnerSignature, clearPa
 import { handleFileUpload, handleFileDrop } from './storage.js';
 import { checkApplicationStatus, handlePaymentReturn, loadDashboardData, setupApplicationListener,preSaveApplication } from './database.js';
 import { showToast, debounce, setupAutoSave, withErrorHandling } from './utilities.js';
-import { showPaystackPaymentModal, initiateTuitionPayment, generateMonthlyPayments, initializePaymentPlanSelection, checkAndHidePaymentPlan } from './payments.js';
+import { showPaystackPaymentModal, initiateTuitionPayment, generateMonthlyPayments, initializePaymentPlanSelection, checkAndHidePaymentPlan, calculateSubjectFees, calculateMonthlyAmount } from './payments.js';
+import { upfrontSavingCents, formatRands } from './feeRules.js';
 
 // Application state management
 const appState = {
@@ -567,7 +568,7 @@ async function showPaymentPlanConfirmationModal(applicationData, paymentPlan) {
                     <p><strong>Upfront Payment Details:</strong></p>
                     <p>Subjects: ${subjectCount}</p>
                     <p>Total Amount: <strong>R${feeCalculation.displayAmount}</strong></p>
-                    <p class="savings-note">💡 Save R400 compared to 10-month plan</p>
+                    <p class="savings-note">💡 Save ${formatRands(upfrontSavingCents(subjectCount))} compared to the 10-month plan</p>
                 </div>
             `;
         } else {
@@ -627,41 +628,6 @@ async function showPaymentPlanConfirmationModal(applicationData, paymentPlan) {
 
         modalRef.style.display = 'flex';
     });
-}
-
-function calculateSubjectFees(subjectCount, paymentPlan) {
-    const FEE_STRUCTURE_LOCAL = {
-        subjects: {
-            1: { upfront: 140000, sixMonths: 160000, tenMonths: 200000 },
-            2: { upfront: 210000, sixMonths: 230000, tenMonths: 250000 },
-            3: { upfront: 330000, sixMonths: 360000, tenMonths: 380000 },
-            4: { upfront: 410000, sixMonths: 430000, tenMonths: 450000 }
-        }
-    };
-    const count = Math.min(Math.max(subjectCount, 1), 4);
-    const fees = FEE_STRUCTURE_LOCAL.subjects[count];
-    if (!fees || !fees[paymentPlan]) {
-         return { amount: 0, displayAmount: '0.00' };
-    }
-    return {
-        amount: fees[paymentPlan],
-        displayAmount: (fees[paymentPlan] / 100).toFixed(2)
-    };
-}
-
-function calculateMonthlyAmount(subjectCount, paymentPlan) {
-    const total = calculateSubjectFees(subjectCount, paymentPlan);
-    if (total.amount === 0) return { monthlyAmount: 0, monthlyDisplayAmount: '0.00', totalAmount: 0, totalDisplayAmount: '0.00'};
-    const months = paymentPlan === 'sixMonths' ? 6 : (paymentPlan === 'tenMonths' ? 10 : 1);
-    if (months === 1) return { monthlyAmount: total.amount, monthlyDisplayAmount: total.displayAmount, totalAmount: total.amount, totalDisplayAmount: total.displayAmount };
-    const monthlyRaw = total.amount / months;
-    const monthlyAmountCents = Math.ceil(monthlyRaw);
-    return {
-        monthlyAmount: monthlyAmountCents,
-        monthlyDisplayAmount: (monthlyAmountCents / 100).toFixed(2),
-        totalAmount: total.amount,
-        totalDisplayAmount: total.displayAmount
-    };
 }
 
 async function requestNotificationPermissionAndSaveToken() {

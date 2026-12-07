@@ -7,6 +7,7 @@ import { uploadFile } from './storage.js';
 import { calculateSubjectFees, generateMonthlyPayments, checkAndHidePaymentPlan } from './payments.js';
 // Import UI functions, assuming updateDashboardUI is now in ui.js
 import { showSection, updateDashboardUI } from './ui.js';
+import { registrationBreakdownCents, formatRands } from './feeRules.js';
 // Import the permission request function from main.js
 import { requestNotificationPermissionAndSaveToken } from './main.js';
 
@@ -276,14 +277,17 @@ export async function checkApplicationStatus(user) {
                     existingSection.style.display = 'block';
                     
                     // Inject "Pay Now" UI
+                    const fee = registrationBreakdownCents(data);
+                    const payLabel = `<i class="fas fa-credit-card"></i> Pay ${formatRands(fee.total)} Registration Fee`;
                     cardContent.innerHTML = `
                         <div class="existing-app-icon" style="color: #f39c12;"><i class="fas fa-wallet"></i></div>
                         <h3>Application Saved</h3>
-                        <p>We found your application, but the application fee has not been paid yet.</p>
+                        <p>We found your application, but the registration fee has not been paid yet.</p>
+                        <p>${formatRands(fee.registration)} registration + ${formatRands(fee.studentCard)} for your AMSA app student card = <strong>${formatRands(fee.total)}</strong></p>
                         <p><strong>Ref:</strong> ${data.id.substring(0, 8)}...</p>
                         <div style="margin-top: 20px;">
                             <button id="resumePaymentBtn" class="btn btn-primary">
-                                <i class="fas fa-credit-card"></i> Pay R200 Application Fee
+                                ${payLabel}
                             </button>
                         </div>
                     `;
@@ -301,7 +305,7 @@ export async function checkApplicationStatus(user) {
                             
                             // Reset button if they cancel
                             this.disabled = false;
-                            this.innerHTML = '<i class="fas fa-credit-card"></i> Pay R200 Application Fee';
+                            this.innerHTML = payLabel;
                         } catch (err) {
                             console.error("Error loading payment module", err);
                             alert("Could not load payment system. Please refresh.");

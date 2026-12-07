@@ -45,6 +45,28 @@
         <input id="learnerId">
     </div>
 
+    <!-- Fee display stubs (2027 fees): the application-fee modal, the
+         "resume payment" card and the dashboard's plan cards. -->
+    <div style="display:none">
+        <div id="paystackPaymentModal">
+            <span class="close"></span>
+            <span id="appFeeRegistrationAmount"></span>
+            <span id="appFeeStudentCardAmount"></span>
+            <span id="appFeeTotalAmount"></span>
+            <button id="confirmPaystackPayment"></button>
+            <button id="cancelPaystackPayment"></button>
+        </div>
+        <div id="existingApplication"><div class="existing-app-card"></div></div>
+        <div id="appFeeAmountDisplay"></div>
+        <div id="subjectFeeAmountDisplay"></div>
+        <div id="upfrontAmount"></div>
+        <p id="upfrontSaving"></p>
+        <div id="sixMonthsMonthly"></div>
+        <span id="sixMonthsTotal"></span>
+        <div id="tenMonthsMonthly"></div>
+        <span id="tenMonthsTotal"></span>
+    </div>
+
     <!-- Minimal DOM stubs required by tripScripts (constants.js reads these
          at module-load time; collectTripFormData()/validateTripForm()
          read .value/.checked off them) -->
@@ -516,6 +538,156 @@
                     assert(m.writes.length === 0, `Client wrote to Firestore: ${JSON.stringify(m.writes)}`);
                     assert(text.includes('do NOT pay again') && text.includes('REF_APP_REJECTED'),
                         `Expected a do-not-pay-again warning with the reference, got: "${text}"`);
+                });
+            }
+        );
+
+        // ════════════════════════════════════════════════════════════════════════
+        // 2027 FEES — applicationScripts/feeRules.js is the browser's only price
+        // list (functions/test/feeParity.test.js checks it against the server).
+        // ════════════════════════════════════════════════════════════════════════
+
+        await test(
+            '2027 fees — payments.js prices come from feeRules.js for every subject count and plan',
+            'live execution',
+            async () => {
+                const fees = await import('../applicationScripts/feeRules.js');
+                const { calculateSubjectFees, calculateMonthlyAmount } = await import('../applicationScripts/payments.js');
+                for (let count = 0; count <= 6; count++) {
+                    for (const plan of ['upfront', 'sixMonths', 'tenMonths']) {
+                        const got = calculateSubjectFees(count, plan).amount;
+                        assert(got === fees.subjectTotalCents(count, plan), `${count} subjects ${plan}: payments.js says ${got}`);
+                    }
+                    for (const plan of ['sixMonths', 'tenMonths']) {
+                        const got = calculateMonthlyAmount(count, plan).monthlyAmount;
+                        assert(got === fees.monthlyInstalmentCents(count, plan), `${count} subjects ${plan} monthly: ${got}`);
+                    }
+                }
+                assert(calculateSubjectFees(3, 'tenMonths').amount === 430000, 'Expected the 2027 price R4300 for 3 subjects over 10 months');
+            }
+        );
+
+        await test(
+            '2027 fees — upfront saving and the registration fee shown for paid, legacy and unpaid learners',
+            'live execution',
+            async () => {
+                const f = await import('../applicationScripts/feeRules.js');
+                assert(f.upfrontSavingCents(1) === 50000 && f.upfrontSavingCents(3) === 70000 && f.upfrontSavingCents(9) === 50000,
+                    'Upfront saving vs the 10-month plan should be R500 / R700 / R500 (4+ subjects)');
+                assert(f.registrationDueCents({}) === 25000, 'A new learner owes R200 + R50 student card');
+                assert(f.registrationFeeShownCents({ paymentStatus: 'pending' }) === 25000, 'Unpaid: show what is due');
+                assert(f.registrationFeeShownCents({ paymentStatus: 'application_paid', registrationFee: { amount: 250 } }) === 25000,
+                    'Paid: show what the server recorded');
+                assert(f.registrationFeeShownCents({ paymentStatus: 'fully_paid' }) === 20000,
+                    'Paid before 2027 (nothing recorded): show the R200 they paid, not today\'s price');
+                assert(f.formatRands(25000) === 'R250.00', `formatRands(25000) = ${f.formatRands(25000)}`);
+            }
+        );
+
+        await test(
+            '2027 fees — the application fee charges R250 and tells Paystack it includes the R50 student card',
+            'live execution',
+            async () => {
+                const { initiatePaystackPayment } = await import('../applicationScripts/payments.js');
+                const pendingApp = { ...approvedApp, status: 'initiated', paymentStatus: 'pending' };
+                await withPaymentMocks(pendingApp, { success: true }, async (m) => {
+                    await initiatePaystackPayment(pendingApp, 'application');
+                    const cfg = m.getConfig();
+                    assert(cfg && cfg.amount === 25000, `Expected 25000 cents, Paystack got ${cfg && cfg.amount}`);
+                    const fields = JSON.stringify(cfg.metadata.custom_fields);
+                    assert(/student card/i.test(fields), `Paystack metadata should explain the student card: ${fields}`);
+                    cfg.onClose();
+                });
+            }
+        );
+
+        await test(
+            '2027 fees — the application fee modal itemises R200 registration + R50 student card = R250',
+            'live execution',
+            async () => {
+                const { showPaystackPaymentModal } = await import('../applicationScripts/payments.js');
+                const done = showPaystackPaymentModal({ ...approvedApp, paymentStatus: 'pending' });
+                const text = (id) => document.getElementById(id).textContent;
+                const shown = [text('appFeeRegistrationAmount'), text('appFeeStudentCardAmount'), text('appFeeTotalAmount'), text('confirmPaystackPayment')];
+                document.getElementById('cancelPaystackPayment').click();
+                await done;
+                assert(shown[0] === 'R200.00', `Registration line: "${shown[0]}"`);
+                assert(shown[1] === 'R50.00', `Student card line: "${shown[1]}"`);
+                assert(shown[2] === 'R250.00', `Total line: "${shown[2]}"`);
+                assert(shown[3].includes('R250.00'), `Pay button: "${shown[3]}"`);
+            }
+        );
+
+        await test(
+            '2027 fees — "resume payment" for an unpaid application asks for R250, not R200',
+            'live execution',
+            async () => {
+                const { checkApplicationStatus } = await import('../applicationScripts/database.js');
+                const saved = window.firebaseGetDoc;
+                window.firebaseGetDoc = async () => ({ exists: () => true, data: () => ({ status: 'initiated', paymentStatus: 'pending' }) });
+                try {
+                    await checkApplicationStatus({ uid: 'student1' });
+                } finally {
+                    window.firebaseGetDoc = saved;
+                }
+                const btn = document.getElementById('resumePaymentBtn');
+                assert(btn, 'Resume-payment button was not shown');
+                assert(btn.textContent.includes('R250.00'), `Button says: "${btn.textContent.trim()}"`);
+                assert(/student card/i.test(document.getElementById('existingApplication').textContent),
+                    'The card should explain the R50 student card');
+            }
+        );
+
+        await test(
+            '2027 fees — dashboard plan cards show 2027 prices, the real upfront saving and the fee the learner paid',
+            'live execution',
+            async () => {
+                const { updateDashboardUI } = await import('../applicationScripts/ui.js');
+                const text = (id) => document.getElementById(id).textContent;
+                updateDashboardUI({ id: 's1', selectedSubjects: ['A', 'B', 'C'], paymentStatus: 'application_paid',
+                    registrationFee: { amount: 250 } });
+                assert(text('upfrontAmount') === 'R3600.00', `Upfront: ${text('upfrontAmount')}`);
+                assert(text('upfrontSaving').includes('R700.00'), `Saving: ${text('upfrontSaving')}`);
+                assert(text('tenMonthsMonthly') === 'R430.00/month', `10-month: ${text('tenMonthsMonthly')}`);
+                assert(text('sixMonthsTotal') === 'R3800.00', `6-month total: ${text('sixMonthsTotal')}`);
+                assert(text('appFeeAmountDisplay') === 'R250.00', `Registration fee: ${text('appFeeAmountDisplay')}`);
+                updateDashboardUI({ id: 's2', selectedSubjects: ['A'], paymentStatus: 'fully_paid' });
+                assert(text('appFeeAmountDisplay') === 'R200.00', `A pre-2027 learner paid R200: ${text('appFeeAmountDisplay')}`);
+            }
+        );
+
+        await test(
+            '2027 fees — no script keeps its own copy of the fee table or a hard-coded fee',
+            'source verification',
+            async () => {
+                const files = ['applicationScripts/payments.js', 'applicationScripts/dashboard.js', 'applicationScripts/main.js',
+                    'applicationScripts/ui.js', 'applicationScripts/database.js', 'scripts/admin.js'];
+                for (const file of files) {
+                    const src = await fetch(`../${file}`).then(r => r.text());
+                    assert(!/upfront:\s*\d/.test(src), `${file} has its own fee table — use applicationScripts/feeRules.js`);
+                    assert(!/R200(?!\d)|Save R400/.test(src), `${file} hard-codes an old fee (R200 / "Save R400")`);
+                }
+                const page = await fetch('../pages/applications.html').then(r => r.text());
+                assert(!/R200(?!\d)|Save R400/.test(page), 'applications.html hard-codes an old fee (R200 / "Save R400")');
+                const adminPage = await fetch('../pages/admin.html').then(r => r.text());
+                assert(adminPage.includes("applicationScripts/feeRules.js"), 'admin.html does not load feeRules.js');
+            }
+        );
+
+        await test(
+            '2027 fees — the plan comparison table in applications.html matches feeRules.js',
+            'source verification (hand-written table ↔ fee rules)',
+            async () => {
+                const f = await import('../applicationScripts/feeRules.js');
+                const html = await fetch('../pages/applications.html').then(r => r.text());
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                const rows = doc.querySelectorAll('#feeComparisonTable tbody tr');
+                assert(rows.length === 4, `Expected 4 rows (1-4 subjects), found ${rows.length}`);
+                rows.forEach((row, i) => {
+                    const cells = [...row.querySelectorAll('td')].slice(1).map(td => Number(td.textContent.replace(/[^\d.]/g, '')) * 100);
+                    const expected = ['upfront', 'sixMonths', 'tenMonths'].map(p => f.subjectTotalCents(i + 1, p));
+                    assert(JSON.stringify(cells) === JSON.stringify(expected),
+                        `${i + 1} subject(s): table shows ${cells}, fee rules say ${expected}`);
                 });
             }
         );

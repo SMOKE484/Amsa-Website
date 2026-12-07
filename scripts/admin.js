@@ -14,12 +14,10 @@ document.addEventListener('DOMContentLoaded', () => {
         FULLY_PAID: 'fully_paid'
     };
 
-    const FEE_STRUCTURE = {
-        1: { upfront: 1400, sixMonths: 1600, tenMonths: 2000 },
-        2: { upfront: 2100, sixMonths: 2300, tenMonths: 2500 },
-        3: { upfront: 3300, sixMonths: 3600, tenMonths: 3800 },
-        4: { upfront: 4100, sixMonths: 4300, tenMonths: 4500 }
-    };
+    // Prices come from applicationScripts/feeRules.js (loaded by admin.html as
+    // window.amsaFeeRules), the same table the student portal uses.
+    const feeRules = window.amsaFeeRules;
+    if (!feeRules) console.error('[admin] feeRules.js did not load; fee amounts will show as R0.00');
 
     // Subject lists for each grade
     const SUBJECTS_BY_GRADE = {
@@ -1221,14 +1219,15 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
     
+    // Total tuition in rands.
     function calculateTotalAmount(subjectCount, paymentPlan) {
-        if (subjectCount === 0) return 0;
-        const count = Math.min(Math.max(subjectCount, 1), 4);
-        if (!FEE_STRUCTURE[count] || !FEE_STRUCTURE[count][paymentPlan]) {
-             console.warn(`Missing fee structure for count: ${count}, plan: ${paymentPlan}`);
+        if (subjectCount === 0 || !feeRules) return 0;
+        const cents = feeRules.subjectTotalCents(subjectCount, paymentPlan);
+        if (!cents) {
+             console.warn(`Missing fee structure for count: ${subjectCount}, plan: ${paymentPlan}`);
              return 0;
         }
-        return FEE_STRUCTURE[count][paymentPlan] || 0;
+        return cents / 100;
     }
     
     function calculateAmountPaid(app, totalAmount) {
@@ -1346,20 +1345,21 @@ document.addEventListener('DOMContentLoaded', () => {
         
         // Show application fee payment if applicable
         if (app.paymentStatus === PAYMENT_STATUS.APPLICATION_PAID || app.paymentStatus === PAYMENT_STATUS.FULLY_PAID) {
+            const regFee = registrationFeeDescription(app);
             const paymentItem = document.createElement('div');
             paymentItem.className = 'payment-item detailed';
             paymentItem.innerHTML = `
                 <div class="payment-info">
                     <div class="payment-header">
-                        <span class="payment-title">Application Fee</span>
-                        <span class="payment-amount">R200.00</span>
+                        <span class="payment-title">Registration Fee</span>
+                        <span class="payment-amount">R${regFee.amount.toFixed(2)}</span>
                     </div>
                     <div class="payment-details">
-                        <span class="payment-date">Paid on application submission</span>
+                        <span class="payment-date">${sanitizeHtml(regFee.detail)}</span>
                         <span class="payment-status paid">Paid</span>
                     </div>
                 </div>
-                <button class="btn btn-outline view-payment-details" data-type="application" data-amount="200.00">
+                <button class="btn btn-outline view-payment-details" data-type="application" data-amount="${regFee.amount.toFixed(2)}">
                     <i class="fas fa-info-circle"></i> Details
                 </button>
             `;
@@ -1369,9 +1369,6 @@ document.addEventListener('DOMContentLoaded', () => {
         // Show structured payments
         if (app.payments && Object.keys(app.payments).length > 0) {
             Object.entries(app.payments).forEach(([monthKey, payment]) => {
-                // Skip if this is an application fee
-                if (payment.amount === 200 && payment.type !== 'monthly') return;
-                
                 const monthName = formatMonthKey(monthKey);
                 const paymentItem = document.createElement('div');
                 paymentItem.className = `payment-item detailed ${payment.paid ? 'paid' : 'pending'}`;
@@ -1450,6 +1447,17 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
     
+    // What the learner paid to register, in rands, with the student-card
+    // breakdown when the server recorded one (none was recorded before 2027).
+    function registrationFeeDescription(app) {
+        const amount = feeRules ? feeRules.registrationFeeShownCents(app) / 100 : 0;
+        const rf = app.registrationFee;
+        const detail = rf && typeof rf.studentCard === 'number' && rf.studentCard > 0
+            ? `R${rf.registration.toFixed(2)} registration + R${rf.studentCard.toFixed(2)} student card (AMSA app)`
+            : 'Paid on application submission';
+        return { amount, detail };
+    }
+
     function renderMonthlyPaymentSchedule(app, paymentPlan, subjectCount) {
         const monthlyScheduleCard = document.getElementById('monthlyPaymentScheduleCard');
         const monthlyPaymentGrid = document.getElementById('monthlyPaymentGrid');

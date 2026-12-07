@@ -2,32 +2,10 @@ import { elements } from './constants.js';
 import { showToast } from './utilities.js';
 import { showPaystackPaymentModal, initiateTuitionPayment, generateMonthlyPayments, canPayTuition, initializePaymentPlanSelection } from './payments.js';
 import { showSection } from './ui.js';
+import { FEES_CENTS } from './feeRules.js';
 
-// Fee structure (same as in payments.js)
-const FEE_STRUCTURE = {
-    subjects: {
-        1: {
-            upfront: 140000,
-            sixMonths: 160000,
-            tenMonths: 200000
-        },
-        2: {
-            upfront: 210000,
-            sixMonths: 230000,
-            tenMonths: 250000
-        },
-        3: {
-            upfront: 330000,
-            sixMonths: 360000,
-            tenMonths: 380000
-        },
-        4: {
-            upfront: 410000,
-            sixMonths: 430000,
-            tenMonths: 450000
-        }
-    }
-};
+// Prices come from feeRules.js (the browser's only fee table).
+const FEE_STRUCTURE = FEES_CENTS;
 
 let currentApplicationData = null;
 let applicationListenerUnsubscribe = null;
