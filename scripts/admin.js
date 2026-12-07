@@ -1486,10 +1486,20 @@ document.addEventListener('DOMContentLoaded', () => {
                 return;
             }
 
+            // What has actually been paid and what is left (6-month amounts are flexible).
+            const summary = feeRules.tuitionSummary({ ...app, paymentPlan });
+            const summaryEl = document.createElement('div');
+            summaryEl.className = 'payment-schedule-summary';
+            summaryEl.style.gridColumn = '1 / -1';
+            summaryEl.innerHTML = `<strong>Total ${feeRules.formatRands(summary.totalCents)}</strong> · ` +
+                `Paid ${feeRules.formatRands(summary.paidCents)} · ` +
+                `<strong>Balance ${feeRules.formatRands(summary.balanceCents)}</strong>` +
+                (paymentPlan === 'sixMonths' ? ' · Flexible plan: from R250 a month, the last month clears the balance' : '');
+            monthlyPaymentGrid.appendChild(summaryEl);
+
             schedule.forEach((month) => {
                 const monthName = month.label;
                 const monthKey = month.key;
-                const monthlyAmount = (monthlyCents * month.instalments) / 100;
 
                 let payment = null;
                 if (app.payments && typeof app.payments === 'object') {
@@ -1497,6 +1507,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
 
                 const isPaid = payment?.paid === true;
+                // 6-month: the suggestion and limits for an unpaid month; paid
+                // months show what was actually paid.
+                const bounds = (!isPaid && paymentPlan === 'sixMonths')
+                    ? feeRules.flexibleMonthBounds({ ...app, paymentPlan }, schedule, monthKey)
+                    : null;
+                const expectedCents = bounds ? bounds.suggestedCents : monthlyCents * month.instalments;
+                const monthlyAmount = isPaid && typeof payment.amount === 'number' ? payment.amount : expectedCents / 100;
 
                 const paymentCard = document.createElement('div');
                 paymentCard.className = `monthly-payment-card ${isPaid ? 'paid' : 'pending'}`;
@@ -1506,6 +1523,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     paymentDetails = `
                         <div class="payment-paid-date">Paid: ${payment.paidAt ? sanitizeHtml(formatDate(payment.paidAt)) : 'N/A'}</div>
                         <div class="payment-reference">Ref: ${sanitizeHtml(payment.reference || 'N/A')}</div>
+                    `;
+                } else if (bounds) {
+                    paymentDetails = `
+                        <div class="payment-expected">Expected: 15 ${monthName}</div>
+                        <div class="payment-expected">${bounds.balanceCents === 0 ? 'Nothing left to pay'
+                            : bounds.isLast ? 'Last month: clears the balance'
+                            : `Suggested · min ${feeRules.formatRands(bounds.minCents)}, max ${feeRules.formatRands(bounds.maxCents)}`}</div>
                     `;
                 } else {
                     paymentDetails = `
@@ -1558,18 +1582,47 @@ document.addEventListener('DOMContentLoaded', () => {
             return;
         }
         
-        const amountNum = parseFloat(amount);
-        
-        if (!confirm(`Mark ${month} payment of R${amountNum.toFixed(2)} as paid for ${currentApplication.firstName} ${currentApplication.lastName}?`)) {
-            return;
-        }
-        
         try {
             showLoading(true);
             const { doc, updateDoc, serverTimestamp } = window.firebase;
             const appRef = doc(window.firebase.db, "applications", currentApplication.id);
-            
             const monthKey = month.toLowerCase().replace(/ /g, '_');
+
+            // Fresh read before deciding the amount and status — avoids stale in-memory data
+            const freshSnap = await window.firebase.getDoc(appRef);
+            const freshData = freshSnap.exists() ? freshSnap.data() : { ...currentApplication };
+            const plan = freshData.paymentPlan || currentApplication.paymentPlan || 'sixMonths';
+            const start = freshData.paymentStartDate || new Date().toISOString();
+            const schedule = feeRules.getScheduledMonthKeys(start, plan, freshData.enrolmentYear);
+
+            let amountNum = parseFloat(amount);
+            if (plan === 'sixMonths') {
+                // Flexible plan: the admin types what was received; same limits as the server.
+                const bounds = feeRules.flexibleMonthBounds({ ...freshData, paymentPlan: plan }, schedule, monthKey);
+                if (!bounds) {
+                    showToast(`${month} is already paid or isn't in this learner's schedule. Refresh to see the latest.`, 'error');
+                    return;
+                }
+                showLoading(false);
+                const typed = prompt(
+                    `Amount received for ${month} (R).\n` + (bounds.isLast
+                        ? `Last month: must clear the balance of ${feeRules.formatRands(bounds.balanceCents)}.`
+                        : `Min ${feeRules.formatRands(bounds.minCents)}, max ${feeRules.formatRands(bounds.maxCents)} (the balance).`),
+                    (bounds.suggestedCents / 100).toFixed(2));
+                if (typed === null) return;
+                const check = feeRules.checkFlexibleAmount(typed, bounds);
+                if (!check.ok) {
+                    showToast(check.error, 'error');
+                    return;
+                }
+                amountNum = check.cents / 100;
+            }
+
+            showLoading(false);
+            if (!confirm(`Mark ${month} payment of R${amountNum.toFixed(2)} as paid for ${currentApplication.firstName} ${currentApplication.lastName}?`)) {
+                return;
+            }
+            showLoading(true);
             const paymentDate = new Date().toISOString();
             
             const updateData = {
@@ -1586,17 +1639,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 updatedAt: serverTimestamp()
             };
             
-            // Fresh read before deciding status — avoids stale in-memory data
-            const freshSnap = await window.firebase.getDoc(appRef);
-            let allPaid = false;
-            if (freshSnap.exists()) {
-                const freshData = freshSnap.data();
-                const freshPayments = { ...(freshData.payments || {}), [monthKey]: { paid: true } };
-                const plan = freshData.paymentPlan || currentApplication.paymentPlan || 'sixMonths';
-                const start = freshData.paymentStartDate || new Date().toISOString();
-                const schedule = feeRules.getScheduledMonthKeys(start, plan, freshData.enrolmentYear);
-                allPaid = schedule.length > 0 && schedule.every(m => freshPayments[m.key]?.paid === true);
-            }
+            // 6-month: fully paid when the balance reaches R0; 10-month: when every month is paid.
+            const freshPayments = { ...(freshData.payments || {}), [monthKey]: { paid: true, amount: amountNum } };
+            const allPaid = plan === 'sixMonths'
+                ? feeRules.tuitionSummary({ ...freshData, paymentPlan: plan, payments: freshPayments }).balanceCents === 0
+                : schedule.length > 0 && schedule.every(m => freshPayments[m.key]?.paid === true);
             if (allPaid) {
                 updateData.paymentStatus = PAYMENT_STATUS.FULLY_PAID;
             } else if (currentApplication.paymentStatus === PAYMENT_STATUS.PENDING) {

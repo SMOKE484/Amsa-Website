@@ -87,8 +87,8 @@
     "suite": "node",
     "file": "functions/paymentRules.js",
     "name": "server: all-paid check ignores the month being paid",
-    "from": "const allPaid = schedule.every((m) => m.key === monthKey || isPaid(m.key));",
-    "to": "const allPaid = schedule.every((m) => isPaid(m.key));"
+    "from": "allPaid = schedule.every((m) => m.key === monthKey || isPaid(m.key));",
+    "to": "allPaid = schedule.every((m) => isPaid(m.key));"
   },
   {
     "suite": "node",
@@ -234,7 +234,7 @@
     "suite": "browser",
     "file": "applicationScripts/payments.js",
     "name": "confirm modal back to a flat month count",
-    "from": "<p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan)) || PLAN_UNAVAILABLE_MESSAGE}</p>",
+    "from": "<p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan), paymentPlan) || PLAN_UNAVAILABLE_MESSAGE}</p>",
     "to": "<p>Number of Payments: ${months} months</p>"
   },
   {
@@ -276,7 +276,7 @@
     "suite": "browser",
     "file": "applicationScripts/main.js",
     "name": "main.js confirm modal back to a flat month count",
-    "from": "<p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan)) || PLAN_UNAVAILABLE_MESSAGE}</p>",
+    "from": "<p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan), paymentPlan) || PLAN_UNAVAILABLE_MESSAGE}</p>",
     "to": "<p>Number of Payments: ${months} months</p>"
   },
   {

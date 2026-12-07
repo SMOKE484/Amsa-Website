@@ -71,6 +71,42 @@ describe("browser feeRules.js matches the server's paymentRules.js", () => {
         }
     });
 
+    test("same flexible 6-month minimum, paid total and month bounds", () => {
+        assert.equal(browser.FLEXIBLE_MINIMUM_CENTS, server.FLEXIBLE_MINIMUM_CENTS);
+        // Paid patterns: none, partial, odd cents, admin-marked, cleared, overpaid, unpaid entries.
+        const patterns = [
+            {},
+            { first: { paid: true, amount: 250 } },
+            { first: { paid: true, amount: 366.67 }, second: { paid: true, amount: 366.67 } },
+            { first: { paid: true, amount: 2600, method: "admin" }, second: { paid: false, amount: 99 } },
+            { first: { paid: true, amount: 4500 } },
+            { first: { paid: true } },
+        ];
+        for (let count = 1; count <= 5; count++) {
+            const selectedSubjects = Array.from({ length: count }, (_, i) => `s${i}`);
+            for (let m = 10; m <= 24; m++) {
+                const start = new Date(Date.UTC(2026 + Math.floor(m / 12), m % 12, 10, 8)).toISOString();
+                for (const enrolmentYear of [2027, undefined]) {
+                    const schedule = server.getScheduledMonthKeys(start, "sixMonths", enrolmentYear);
+                    for (const pattern of patterns) {
+                        // Put the pattern's payments on the schedule's first months.
+                        const payments = {};
+                        Object.values(pattern).forEach((p, i) => {
+                            if (schedule[i]) payments[schedule[i].key] = p;
+                        });
+                        const app = { selectedSubjects, enrolmentYear, paymentStartDate: start, payments };
+                        assert.equal(browser.paidTuitionCents(app), server.paidTuitionCents(app));
+                        for (const month of [...schedule, { key: "december_2030" }]) {
+                            assert.deepEqual(browser.flexibleMonthBounds(app, schedule, month.key),
+                                server.flexibleMonthBounds(app, schedule, month.key),
+                                `${count} subjects, ${start}, ${enrolmentYear}, ${JSON.stringify(payments)}, ${month.key}`);
+                        }
+                    }
+                }
+            }
+        }
+    });
+
     test("firestore.rules only accepts the same enrolment year", () => {
         // The rules can't run here (no emulator), so check the text they hold.
         const rules = fs.readFileSync(path.join(__dirname, "..", "..", "firestore.rules"), "utf8");

@@ -23,6 +23,10 @@ export const FEES_CENTS = {
 
 export const PLAN_MONTHS = { sixMonths: 6, tenMonths: 10 };
 
+// The 6-month plan is flexible: each scheduled month takes any amount from
+// min(R250, balance) up to the balance, and the last month clears it.
+export const FLEXIBLE_MINIMUM_CENTS = 25000;
+
 // The academic year new applications enrol for (written on the application
 // as enrolmentYear). Applications without it are legacy (pre-2027).
 // Same value as functions/paymentRules.js and currentEnrolmentYear() in
@@ -119,12 +123,18 @@ export function getScheduledMonthKeys(paymentStartDate, paymentPlan, enrolmentYe
 }
 
 // One line saying which months a schedule is paid in, for plan cards and the
-// plan confirmation; null for an empty schedule (no monthly plan).
-export function describeSchedule(schedule) {
+// plan confirmation; null for an empty schedule (no monthly plan). The
+// 6-month plan is flexible, so it explains the amount instead of instalments.
+export function describeSchedule(schedule, paymentPlan) {
     if (!schedule || schedule.length === 0) return null;
     const first = schedule[0];
     const last = schedule[schedule.length - 1];
     const range = schedule.length === 1 ? `Paid in ${last.label}` : `${first.label} to ${last.label}`;
+    if (paymentPlan === 'sixMonths') {
+        return schedule.length === 1
+            ? `${range}, in one payment that clears your balance.`
+            : `${range}. Pay any amount from ${formatRands(FLEXIBLE_MINIMUM_CENTS)} each month; ${last.label} clears your balance.`;
+    }
     return last.instalments > 1
         ? `${range}. ${last.label} covers ${last.instalments} instalments, because the academy closes in November.`
         : range;
@@ -135,4 +145,109 @@ export function describeSchedule(schedule) {
 export function scheduleFor(application, paymentPlan, now = new Date()) {
     const start = (application && application.paymentStartDate) || now.toISOString();
     return getScheduledMonthKeys(start, paymentPlan, application && application.enrolmentYear);
+}
+
+function subjectCountOf(application) {
+    return Array.isArray(application && application.selectedSubjects) ? application.selectedSubjects.length : 0;
+}
+
+// What the student has paid towards tuition so far, in cents: every month
+// marked paid (by Paystack or an admin). A paid month with no numeric amount
+// counts as R0. Twin of paidTuitionCents in functions/paymentRules.js.
+export function paidTuitionCents(application) {
+    const payments = (application && application.payments) || {};
+    let total = 0;
+    for (const p of Object.values(payments)) {
+        if (p && p.paid === true && typeof p.amount === 'number' && Number.isFinite(p.amount)) {
+            total += Math.round(p.amount * 100);
+        }
+    }
+    return total;
+}
+
+// The flexible 6-month plan's limits for one unpaid month of `schedule`, or
+// null if the month isn't in it or is already paid. Twin of
+// flexibleMonthBounds in functions/paymentRules.js (parity-tested); the
+// server re-checks every payment against its own copy.
+export function flexibleMonthBounds(application, schedule, monthKey) {
+    const index = schedule.findIndex((m) => m.key === monthKey);
+    if (index === -1) return null;
+    const payments = (application && application.payments) || {};
+    const isPaid = (key) => Boolean(payments[key] && payments[key].paid === true);
+    if (isPaid(monthKey)) return null;
+
+    const totalCents = subjectTotalCents(subjectCountOf(application), 'sixMonths');
+    const paidCents = paidTuitionCents(application);
+    const balanceCents = Math.max(totalCents - paidCents, 0);
+    const isLast = index === schedule.length - 1;
+    const unpaidMonths = schedule.filter((m) => !isPaid(m.key)).length;
+    const minCents = isLast ? balanceCents : Math.min(FLEXIBLE_MINIMUM_CENTS, balanceCents);
+    const maxCents = balanceCents;
+    const even = Math.ceil(balanceCents / unpaidMonths);
+    const suggestedCents = isLast ? balanceCents : Math.min(Math.max(even, minCents), maxCents);
+    return { totalCents, paidCents, balanceCents, minCents, maxCents, suggestedCents, isLast, unpaidMonths };
+}
+
+// The 6-month suggestion for the first unpaid month (what the month list
+// prefills), or null when there is no monthly schedule.
+export function suggestedFirstMonthCents(application, now = new Date()) {
+    const schedule = scheduleFor(application, 'sixMonths', now);
+    const payments = (application && application.payments) || {};
+    const month = schedule.find((m) => !(payments[m.key] && payments[m.key].paid === true));
+    return month ? flexibleMonthBounds(application, schedule, month.key).suggestedCents : null;
+}
+
+// "450", "450.5", "450,50", "R 450" -> cents; anything else (empty, negative,
+// more than 2 decimals, thousands separators) -> null.
+export function parseRandsToCents(text) {
+    if (typeof text !== 'string') return null;
+    const match = text.trim().match(/^(?:R\s*)?(\d+)(?:[.,](\d{1,2}))?$/i);
+    if (!match) return null;
+    const cents = Number(match[1]) * 100 + Number((match[2] || '0').padEnd(2, '0'));
+    return Number.isSafeInteger(cents) ? cents : null;
+}
+
+// Checks a typed 6-month amount against flexibleMonthBounds: {ok, cents} or
+// {ok: false, error} with a message saying what to do.
+export function checkFlexibleAmount(text, bounds) {
+    if (typeof text !== 'string' || text.trim() === '') return { ok: false, error: 'Enter an amount to pay.' };
+    const cents = parseRandsToCents(text);
+    if (cents === null) return { ok: false, error: 'Enter the amount in rands, for example 450 or 450.50.' };
+    return checkFlexibleCents(cents, bounds);
+}
+
+// The same check for an amount already in cents (what is sent to Paystack).
+export function checkFlexibleCents(cents, bounds) {
+    if (bounds.balanceCents <= 0) return { ok: false, error: 'There is nothing left to pay on your plan.' };
+    if (!Number.isSafeInteger(cents) || cents <= 0) return { ok: false, error: 'Enter an amount to pay.' };
+    if (bounds.isLast && cents !== bounds.balanceCents) {
+        return { ok: false, error: `This is your last month: pay ${formatRands(bounds.balanceCents)} to clear your balance.` };
+    }
+    if (cents < bounds.minCents) {
+        return { ok: false, error: `The minimum for this month is ${formatRands(bounds.minCents)}.` };
+    }
+    if (cents > bounds.maxCents) {
+        return { ok: false, error: `That is more than your remaining balance of ${formatRands(bounds.balanceCents)}.` };
+    }
+    return { ok: true, cents };
+}
+
+// Total / paid / balance / last payment for the student's chosen plan, in
+// cents, or null when no plan is chosen. The total is today's price for the
+// plan (what the server enforces), not the stored tuitionAmount.
+export function tuitionSummary(application) {
+    const plan = application && application.paymentPlan;
+    if (!plan || !FEES_CENTS.subjects[1][plan]) return null;
+    const totalCents = subjectTotalCents(subjectCountOf(application), plan);
+    const fullyPaid = application.tuitionPaid === true || application.paymentStatus === 'fully_paid';
+    const paidCents = fullyPaid ? Math.max(paidTuitionCents(application), totalCents) : paidTuitionCents(application);
+    let lastPaymentDate = application.lastPaymentDate || null;
+    if (!lastPaymentDate) {
+        const dates = Object.values(application.payments || {})
+            .filter((p) => p && p.paid === true && p.paidAt)
+            .map((p) => p.paidAt)
+            .sort((a, b) => new Date(a) - new Date(b));
+        lastPaymentDate = dates.length ? dates[dates.length - 1] : null;
+    }
+    return { totalCents, paidCents, balanceCents: Math.max(totalCents - paidCents, 0), lastPaymentDate };
 }

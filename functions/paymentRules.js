@@ -24,6 +24,10 @@ const FEES_CENTS = {
     },
 };
 
+// The 6-month plan is flexible: each scheduled month takes any amount from
+// min(R250, balance) up to the balance, and the last month clears it.
+const FLEXIBLE_MINIMUM_CENTS = 25000;
+
 const PLANS = ["upfront", "sixMonths", "tenMonths"];
 const PLAN_MONTHS = { sixMonths: 6, tenMonths: 10 };
 const PRE_SUBMISSION_STATUSES = [undefined, null, "", "application_pending", "initiated"];
@@ -42,10 +46,18 @@ const MESSAGES = {
     month_not_in_schedule: "This month isn't part of your payment schedule.",
     month_already_paid: "This month has already been paid.",
     plan_unavailable: "Monthly payment plans aren't available from December. Please pay upfront.",
+    below_minimum: "The amount paid is less than this month's minimum payment.",
+    above_balance: "The amount paid is more than your remaining balance.",
+    last_month_must_clear: "The last month of your plan must clear your remaining balance.",
 };
 
-function reject(reason) {
-    return { ok: false, reason, message: MESSAGES[reason] };
+function reject(reason, message) {
+    return { ok: false, reason, message: message || MESSAGES[reason] };
+}
+
+// 250000 -> "R2500.00" (same format as formatRands in feeRules.js)
+function formatRands(cents) {
+    return `R${(cents / 100).toFixed(2)}`;
 }
 
 // "July 2025" -> "july_2025". Must match the client's
@@ -129,6 +141,49 @@ function registrationDueCents() {
 
 function subjectCountOf(application) {
     return Array.isArray(application.selectedSubjects) ? application.selectedSubjects.length : 0;
+}
+
+// What the student has paid towards tuition so far, in cents: every month
+// marked paid (by Paystack or an admin). A paid month with no numeric amount
+// counts as R0 — we can't credit money we have no record of.
+function paidTuitionCents(application) {
+    const payments = (application && application.payments) || {};
+    let total = 0;
+    for (const p of Object.values(payments)) {
+        if (p && p.paid === true && typeof p.amount === "number" && Number.isFinite(p.amount)) {
+            total += Math.round(p.amount * 100);
+        }
+    }
+    return total;
+}
+
+/**
+ * The flexible 6-month plan's limits for one unpaid month of `schedule`
+ * (from getScheduledMonthKeys), or null if the month isn't in the schedule
+ * or is already paid. Twin of flexibleMonthBounds in feeRules.js.
+ * - balance = 6-month total minus everything paid so far (never negative)
+ * - the last scheduled month must pay exactly the balance
+ * - any other month: from min(R250, balance) up to the balance
+ * - suggested = the balance split evenly over the unpaid months, rounded up
+ *   to the cent and kept within the limits
+ */
+function flexibleMonthBounds(application, schedule, monthKey) {
+    const index = schedule.findIndex((m) => m.key === monthKey);
+    if (index === -1) return null;
+    const payments = (application && application.payments) || {};
+    const isPaid = (key) => Boolean(payments[key] && payments[key].paid === true);
+    if (isPaid(monthKey)) return null;
+
+    const totalCents = subjectTotalCents(subjectCountOf(application || {}), "sixMonths");
+    const paidCents = paidTuitionCents(application);
+    const balanceCents = Math.max(totalCents - paidCents, 0);
+    const isLast = index === schedule.length - 1;
+    const unpaidMonths = schedule.filter((m) => !isPaid(m.key)).length;
+    const minCents = isLast ? balanceCents : Math.min(FLEXIBLE_MINIMUM_CENTS, balanceCents);
+    const maxCents = balanceCents;
+    const even = Math.ceil(balanceCents / unpaidMonths);
+    const suggestedCents = isLast ? balanceCents : Math.min(Math.max(even, minCents), maxCents);
+    return { totalCents, paidCents, balanceCents, minCents, maxCents, suggestedCents, isLast, unpaidMonths };
 }
 
 function hasStartedInstalments(application) {
@@ -232,11 +287,31 @@ function planPaymentUpdate({ application, metadata, paystack, reference, nowIso 
         if (!month) return reject("month_not_in_schedule");
         if (isPaid(month.key)) return reject("month_already_paid");
     }
-    // November can carry several instalments (see getScheduledMonthKeys).
-    if (paid < month.instalments * monthlyInstalmentCents(subjectCount, paymentPlan)) return reject("amount_mismatch");
     const monthKey = month.key;
-
-    const allPaid = schedule.every((m) => m.key === monthKey || isPaid(m.key));
+    let allPaid;
+    if (paymentPlan === "sixMonths") {
+        // Flexible: the bounds come from the student's own record, never
+        // from the amount the browser asked Paystack for.
+        const b = flexibleMonthBounds(application, schedule, monthKey);
+        if (b.balanceCents <= 0) return reject("already_paid");
+        if (b.isLast && paid < b.balanceCents) {
+            return reject("last_month_must_clear", `${month.label} is the last month of your plan, so it must clear ` +
+                `your remaining balance of ${formatRands(b.balanceCents)}. This payment was ${formatRands(paid)}.`);
+        }
+        if (paid < b.minCents) {
+            return reject("below_minimum", `This payment of ${formatRands(paid)} is less than the minimum of ` +
+                `${formatRands(b.minCents)} for ${month.label}.`);
+        }
+        if (paid > b.maxCents) {
+            return reject("above_balance", `This payment of ${formatRands(paid)} is more than your remaining ` +
+                `balance of ${formatRands(b.balanceCents)}.`);
+        }
+        allPaid = paid === b.balanceCents;
+    } else {
+        // November can carry several instalments (see getScheduledMonthKeys).
+        if (paid < month.instalments * monthlyInstalmentCents(subjectCount, paymentPlan)) return reject("amount_mismatch");
+        allPaid = schedule.every((m) => m.key === monthKey || isPaid(m.key));
+    }
     const update = {
         paymentPlan,
         tuitionAmount: totalCents / 100,
@@ -259,8 +334,30 @@ function scheduledMonthDue(application, monthKey) {
     if (!month) return null;
     const payment = (application.payments || {})[monthKey];
     if (payment && payment.paid === true) return null;
+    if (application.paymentPlan === "sixMonths") {
+        const schedule = getScheduledMonthKeys(application.paymentStartDate, "sixMonths", application.enrolmentYear);
+        const b = flexibleMonthBounds(application, schedule, monthKey);
+        if (b.balanceCents <= 0) return null;
+        return {
+            label: month.label, instalments: month.instalments, flexible: true, isLast: b.isLast,
+            // The last month's minimum is the whole balance (flexibleMonthBounds).
+            minCents: b.minCents, balanceCents: b.balanceCents, amountCents: b.minCents,
+        };
+    }
     const amountCents = month.instalments * monthlyInstalmentCents(subjectCountOf(application), application.paymentPlan);
     return { label: month.label, instalments: month.instalments, amountCents };
+}
+
+// The push reminder's text for what scheduledMonthDue says is due.
+function reminderBody(firstName, monthDisplay, due) {
+    const hi = `Hi ${firstName || "there"}`;
+    if (due.flexible) {
+        return due.isLast
+            ? `${hi}, your ${monthDisplay} payment is due today: ${formatRands(due.balanceCents)} to clear your balance.`
+            : `${hi}, your ${monthDisplay} payment is due today: at least ${formatRands(due.minCents)} ` +
+              `(balance ${formatRands(due.balanceCents)}).`;
+    }
+    return `${hi}, your ${monthDisplay} instalment of ${formatRands(due.amountCents)} is due today.`;
 }
 
 // Paystack returns the metadata our client attached; accept it as an object
@@ -305,4 +402,8 @@ module.exports = {
     registrationDueCents,
     planPaymentUpdate,
     scheduledMonthDue,
+    reminderBody,
+    FLEXIBLE_MINIMUM_CENTS,
+    paidTuitionCents,
+    flexibleMonthBounds,
 };

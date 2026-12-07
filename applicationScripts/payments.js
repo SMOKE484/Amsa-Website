@@ -1,7 +1,7 @@
 import { elements } from './constants.js';
 import { showToast } from './utilities.js';
 import { showSection } from './ui.js';
-import { clampSubjectCount, subjectTotalCents, monthlyInstalmentCents, registrationBreakdownCents, upfrontSavingCents, formatRands, scheduleFor, monthLabelToKey, describeSchedule } from './feeRules.js';
+import { clampSubjectCount, subjectTotalCents, monthlyInstalmentCents, registrationBreakdownCents, upfrontSavingCents, formatRands, scheduleFor, monthLabelToKey, describeSchedule, suggestedFirstMonthCents, FLEXIBLE_MINIMUM_CENTS, flexibleMonthBounds, checkFlexibleAmount, checkFlexibleCents, parseRandsToCents, paidTuitionCents } from './feeRules.js';
 
 // Prices come from feeRules.js, the browser's only fee table (the server
 // re-checks every amount in verifyPaystackPayment).
@@ -388,24 +388,28 @@ function debugMonthlyPayment(applicationData, paymentPlan, month) {
 }
 
 // Tuition fee payment function with enhanced error handling
-export async function initiateTuitionPayment(applicationData, paymentPlan, month = null) {
+// amountCents: the amount the student chose (6-month flexible plan only; the
+// 10-month and upfront amounts are fixed). The server re-checks it.
+export async function initiateTuitionPayment(applicationData, paymentPlan, month = null, amountCents = null) {
     if (paymentState.isProcessing) {
         showToast('Another payment is being processed. Please wait.', 'warning');
         return false;
     }
-
-    if (month) {
-        const appRef = window.firebaseDoc(window.firebaseDb, 'applications', applicationData.id);
-        const freshDoc = await window.firebaseGetDoc(appRef);
-        if (freshDoc.exists() && checkIfMonthIsPaid(freshDoc.data(), month)) {
-            showToast(`${month} is already paid.`, 'info');
-            if (window.loadDashboardData) window.loadDashboardData(applicationData.id);
-            return false;
-        }
-    }
+    // Claim the lock before the first await, so a double click can't open two popups.
+    paymentState.isProcessing = true;
 
     try {
-        paymentState.isProcessing = true;
+        if (month) {
+            const appRef = window.firebaseDoc(window.firebaseDb, 'applications', applicationData.id);
+            const freshDoc = await window.firebaseGetDoc(appRef);
+            if (freshDoc.exists() && checkIfMonthIsPaid(freshDoc.data(), month)) {
+                showToast(`${month} is already paid.`, 'info');
+                paymentState.isProcessing = false;
+                if (window.loadDashboardData) window.loadDashboardData(applicationData.id);
+                return false;
+            }
+        }
+
         showPaymentLoading(true);
         
         console.log('Starting tuition payment for plan:', paymentPlan, 'Month:', month, applicationData.id);
@@ -450,9 +454,18 @@ export async function initiateTuitionPayment(applicationData, paymentPlan, month
             if (!scheduled) throw new Error(month
                 ? `${month} isn't part of your payment schedule. Please refresh the page.`
                 : 'Every month of your plan is already paid.');
-            const monthlyCalculation = calculateMonthlyAmount(subjectCount, paymentPlan);
-            monthlyAmount = monthlyCalculation.monthlyAmount * scheduled.instalments;
-            
+            if (paymentPlan === 'sixMonths') {
+                // Flexible: check the chosen amount against the fresh record
+                // (another tab may have paid since this page loaded).
+                const bounds = flexibleMonthBounds(current, schedule, scheduled.key);
+                const check = checkFlexibleCents(amountCents, bounds);
+                if (!check.ok) throw new Error(`${scheduled.label}: ${check.error}`);
+                monthlyAmount = check.cents;
+            } else {
+                const monthlyCalculation = calculateMonthlyAmount(subjectCount, paymentPlan);
+                monthlyAmount = monthlyCalculation.monthlyAmount * scheduled.instalments;
+            }
+
             // FIX: Handle month parameter properly
             if (!month) {
                 // First payment for installment plan
@@ -799,15 +812,17 @@ export function showSubjectFeeModal(applicationData) {
 // Save payment plan to database and hide dropdown
 export async function savePaymentPlan(applicationId, paymentPlan) {
     const appRef = window.firebaseDoc(window.firebaseDb, 'applications', applicationId);
-    await window.firebaseSetDoc(appRef, {
+    const updateData = {
         paymentPlan: paymentPlan,
-        // *** MODIFIED ***: Already fixed in main.js, but ensure it's here too if called from somewhere else
-        // This function is also exported from main.js, causing potential conflict.
-        // The one in main.js is the one being called by the dropdown, so that's the primary fix.
-        // We'll add it here for safety, though it's redundant if main.js is fixed.
-        paymentStartDate: new Date().toISOString(), 
         updatedAt: window.firebaseServerTimestamp ? window.firebaseServerTimestamp() : new Date()
-    }, { merge: true });
+    };
+    // Keep an existing start date: the schedule (and the server's check of
+    // which months are due) is worked out from it.
+    const docSnap = await window.firebaseGetDoc(appRef);
+    if (!docSnap.exists() || !docSnap.data().paymentStartDate) {
+        updateData.paymentStartDate = new Date().toISOString();
+    }
+    await window.firebaseSetDoc(appRef, updateData, { merge: true });
     
     // Hide the payment plan dropdown after selection
     hidePaymentPlanDropdown();
@@ -865,6 +880,11 @@ export function generateMonthlyPayments(applicationData, paymentPlan) {
         empty.className = 'alert alert-info';
         empty.textContent = PLAN_UNAVAILABLE_MESSAGE;
         monthlyPaymentsContainer.appendChild(empty);
+        return;
+    }
+
+    if (paymentPlan === 'sixMonths') {
+        renderFlexibleMonths(monthlyPaymentsContainer, applicationData, schedule);
         return;
     }
 
@@ -934,6 +954,157 @@ export function generateMonthlyPayments(applicationData, paymentPlan) {
         <small>${monthsCount} instalments of R${monthlyCalculation.monthlyDisplayAmount}</small>
     `;
     monthlyPaymentsContainer.appendChild(totalSection);
+}
+
+const monthInputId = (label) => `amount-${monthLabelToKey(label)}`;
+
+// The flexible 6-month list: every unpaid month has an amount box (prefilled
+// with the even split of what's left), its limits, and an inline error; Pay
+// stays disabled until the amount is valid (data-blocked when nothing is due, so ui.js keeps it disabled). The last month is
+// fixed at the balance. The server re-checks every bound.
+function renderFlexibleMonths(container, applicationData, schedule) {
+    const subjectCount = applicationData.selectedSubjects?.length || 0;
+    const totalCents = subjectTotalCents(subjectCount, 'sixMonths');
+    const paidCents = paidTuitionCents(applicationData);
+    const balanceCents = Math.max(totalCents - paidCents, 0);
+    const last = schedule[schedule.length - 1];
+
+    const header = document.createElement('h4');
+    header.textContent = '6-Month Flexible Plan';
+    header.style.marginBottom = '20px';
+    header.style.color = 'var(--navy)';
+    container.appendChild(header);
+
+    const description = document.createElement('p');
+    description.textContent = balanceCents === 0
+        ? 'Nothing left to pay: your 6-month plan is fully paid. Thank you!'
+        : `${describeSchedule(schedule, 'sixMonths')} Remaining balance: ${formatRands(balanceCents)}.`;
+    description.style.marginBottom = '20px';
+    description.style.color = '#666';
+    container.appendChild(description);
+
+    const monthsList = document.createElement('div');
+    monthsList.className = 'monthly-payments-list';
+
+    schedule.forEach((month) => {
+        const payment = (applicationData.payments || {})[month.key];
+        const isPaid = Boolean(payment && payment.paid === true);
+        const bounds = isPaid ? null : flexibleMonthBounds(applicationData, schedule, month.key);
+        const nothingDue = !isPaid && bounds.balanceCents === 0;
+        const id = monthInputId(month.label);
+
+        const item = document.createElement('div');
+        item.className = 'month-payment-item';
+        if (isPaid) item.classList.add('paid');
+
+        const info = document.createElement('div');
+        info.className = 'month-info';
+        const name = document.createElement('span');
+        name.className = 'month-name';
+        name.textContent = month.label;
+        info.appendChild(name);
+
+        if (isPaid) {
+            const paid = document.createElement('span');
+            paid.className = 'month-amount';
+            paid.textContent = typeof payment.amount === 'number' ? `Paid ${formatRands(Math.round(payment.amount * 100))}` : 'Paid';
+            info.appendChild(paid);
+        } else if (nothingDue) {
+            const none = document.createElement('small');
+            none.textContent = 'Nothing left to pay';
+            info.appendChild(none);
+        } else {
+            const label = document.createElement('label');
+            label.htmlFor = id;
+            label.textContent = `Amount for ${month.label} (R)`;
+            const input = document.createElement('input');
+            input.id = id;
+            input.type = 'text';
+            input.inputMode = 'decimal';
+            input.autocomplete = 'off';
+            input.className = 'month-amount-input';
+            input.value = (bounds.suggestedCents / 100).toFixed(2);
+            input.readOnly = bounds.isLast;
+            const hint = document.createElement('small');
+            hint.id = `${id}-hint`;
+            hint.textContent = bounds.isLast
+                ? `Last month: pays your remaining balance of ${formatRands(bounds.balanceCents)}`
+                : `Min ${formatRands(bounds.minCents)} · Max ${formatRands(bounds.maxCents)}`;
+            const error = document.createElement('small');
+            error.id = `${id}-error`;
+            error.className = 'field-error';
+            error.setAttribute('role', 'alert');
+            input.setAttribute('aria-describedby', `${hint.id} ${error.id}`);
+            info.append(label, input, hint, error);
+        }
+
+        const button = document.createElement('button');
+        button.className = `btn ${isPaid ? 'btn-success' : 'btn-primary'} pay-month-btn`;
+        button.setAttribute('data-month', month.label);
+        button.setAttribute('data-plan', 'sixMonths');
+        button.textContent = isPaid ? '✓ Paid' : (nothingDue ? 'Nothing due' : 'Pay Now');
+        button.disabled = isPaid || nothingDue;
+        if (nothingDue) button.setAttribute('data-blocked', 'nothing-due');
+
+        item.append(info, button);
+        monthsList.appendChild(item);
+
+        const input = item.querySelector('input');
+        if (input) {
+            const validate = () => {
+                const check = checkFlexibleAmount(input.value, bounds);
+                const error = document.getElementById(`${id}-error`) || item.querySelector('.field-error');
+                error.textContent = check.ok ? '' : check.error;
+                input.setAttribute('aria-invalid', String(!check.ok));
+                button.disabled = !check.ok;
+            };
+            input.addEventListener('input', validate);
+            input.addEventListener('blur', validate);
+            validate();
+        }
+    });
+
+    container.appendChild(monthsList);
+
+    const totalSection = document.createElement('div');
+    totalSection.className = 'payment-total';
+    totalSection.style.marginTop = '20px';
+    totalSection.style.padding = '15px';
+    totalSection.style.backgroundColor = '#f8f9fa';
+    totalSection.style.borderRadius = '8px';
+    totalSection.style.textAlign = 'center';
+    totalSection.innerHTML = `
+        <strong>Total: ${formatRands(totalCents)}</strong><br>
+        <small>Paid ${formatRands(paidCents)} · Balance ${formatRands(balanceCents)} · ${last.label} clears the balance</small>
+    `;
+    container.appendChild(totalSection);
+}
+
+// The amount (in cents) typed in a 6-month row's box, or null if there is
+// no box for that month or the text isn't a valid amount.
+export function monthAmountCents(monthLabel) {
+    const input = document.getElementById(monthInputId(monthLabel));
+    return input ? parseRandsToCents(input.value) : null;
+}
+
+// A plan card was clicked. The flexible 6-month plan doesn't charge from the
+// card: it saves the plan and shows the months, where the student chooses
+// each amount. Other plans charge straight away (first instalment / upfront).
+export async function startPlanFromCard(applicationData, paymentPlan) {
+    const schedule = scheduleFor(applicationData, 'sixMonths');
+    if (paymentPlan === 'sixMonths' && schedule.length === 0) {
+        showToast(PLAN_UNAVAILABLE_MESSAGE, 'error');
+        return false;
+    }
+    await savePaymentPlan(applicationData.id, paymentPlan);
+    applicationData.paymentPlan = paymentPlan;
+    if (!applicationData.paymentStartDate) applicationData.paymentStartDate = new Date().toISOString();
+    if (paymentPlan !== 'sixMonths') {
+        return initiateTuitionPayment(applicationData, paymentPlan, null);
+    }
+    showToast(`6-month plan saved. Choose how much to pay for ${schedule[0].label} below.`, 'success');
+    if (window.loadDashboardData) window.loadDashboardData(applicationData.id);
+    return 'choose-amount';
 }
 
 // Used when we genuinely don't know if a month's payment went through (verification call itself
@@ -1098,11 +1269,13 @@ export function showPaymentPlanConfirmationModal(applicationData, paymentPlan) {
             const months = paymentPlan === 'sixMonths' ? 6 : 10;
             planDetails = `
                 <div class="fee-breakdown">
-                    <p><strong>${months}-Month Installment Plan:</strong></p>
+                    <p><strong>${paymentPlan === 'sixMonths' ? '6-Month Flexible Plan' : `${months}-Month Installment Plan`}:</strong></p>
                     <p>Subjects: ${subjectCount}</p>
-                    <p>Monthly Payment: <strong>R${monthlyCalculation.monthlyDisplayAmount}</strong></p>
+                    <p>${paymentPlan === 'sixMonths'
+                        ? `Each month: any amount from <strong>${formatRands(FLEXIBLE_MINIMUM_CENTS)}</strong> (suggested ${formatRands(suggestedFirstMonthCents(applicationData) || monthlyCalculation.monthlyAmount)})`
+                        : `Monthly Payment: <strong>R${monthlyCalculation.monthlyDisplayAmount}</strong>`}</p>
                     <p>Total Amount: <strong>R${monthlyCalculation.totalDisplayAmount}</strong></p>
-                    <p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan)) || PLAN_UNAVAILABLE_MESSAGE}</p>
+                    <p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan), paymentPlan) || PLAN_UNAVAILABLE_MESSAGE}</p>
                 </div>
             `;
         }

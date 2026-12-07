@@ -10,6 +10,10 @@ const {
     registrationDueCents,
     planPaymentUpdate,
     scheduledMonthDue,
+    paidTuitionCents,
+    flexibleMonthBounds,
+    reminderBody,
+    FLEXIBLE_MINIMUM_CENTS,
 } = require("../paymentRules");
 
 const REG_FEE = 25000; // new learner: R200 registration + R50 student card
@@ -385,9 +389,10 @@ describe("planPaymentUpdate — tuition, instalments", () => {
     });
 
     test("the last unpaid month marks the student fully paid", () => {
+        const paidMonth = { paid: true, amount: 450 };
         const payments = {
-            march_2026: { paid: true }, april_2026: { paid: true }, may_2026: { paid: true },
-            june_2026: { paid: true }, july_2026: { paid: true },
+            march_2026: paidMonth, april_2026: paidMonth, may_2026: paidMonth,
+            june_2026: paidMonth, july_2026: paidMonth,
         };
         const r = plan({ application: app({ payments }), metadata: meta("August 2026"), amount: monthly });
         assert.equal(r.ok, true);
@@ -396,8 +401,11 @@ describe("planPaymentUpdate — tuition, instalments", () => {
         assert.equal(r.update.tuitionPaid, true);
     });
 
-    test("an underpaid instalment is rejected (one cent short)", () => {
-        const r = plan({ application: app(), metadata: meta("April 2026"), amount: monthly - 1 });
+    test("an underpaid 10-month instalment is rejected (one cent short)", () => {
+        // The 10-month plan keeps fixed instalments (the 6-month plan is flexible).
+        const r = plan({ application: app({ paymentPlan: "tenMonths" }),
+            metadata: { payment_type: "tuition_fees", payment_plan: "tenMonths", payment_month: "April 2026" },
+            amount: monthlyInstalmentCents(2, "tenMonths") - 1 });
         assert.equal(r.ok, false);
         assert.equal(r.reason, "amount_mismatch");
     });
@@ -437,28 +445,32 @@ describe("planPaymentUpdate — tuition, 2027 instalments (January to November)"
     const JULY = "2027-07-03T08:00:00.000Z";
     const NOW27 = "2027-08-01T08:00:00.000Z";
 
-    test("November on a Jul-Nov plan costs 2 instalments: 1 is rejected", () => {
-        const r = plan({ application: app(JULY), metadata: meta("November 2027"), amount: monthly, nowIso: NOW27 });
+    // 10-month plan from July: Jul-Nov, November carries 6 instalments of R300.
+    const ten = (start, overrides = {}) => app(start, { paymentPlan: "tenMonths", ...overrides });
+    const tenMonthly = 30000;
+
+    test("10-month plan: November on a Jul-Nov plan costs 6 instalments: 1 is rejected", () => {
+        const r = plan({ application: ten(JULY), metadata: meta("November 2027", "tenMonths"), amount: tenMonthly, nowIso: NOW27 });
         assert.equal(r.ok, false);
         assert.equal(r.reason, "amount_mismatch");
-        const short = plan({ application: app(JULY), metadata: meta("November 2027"),
-            amount: 2 * monthly - 1, nowIso: NOW27 });
-        assert.equal(short.reason, "amount_mismatch", "one cent short of 2 instalments");
+        const short = plan({ application: ten(JULY), metadata: meta("November 2027", "tenMonths"),
+            amount: 6 * tenMonthly - 1, nowIso: NOW27 });
+        assert.equal(short.reason, "amount_mismatch", "one cent short of 6 instalments");
     });
 
-    test("November on a Jul-Nov plan, paid with 2 instalments, is recorded", () => {
-        const r = plan({ application: app(JULY), metadata: meta("November 2027"), amount: 2 * monthly, nowIso: NOW27 });
+    test("10-month plan: November on a Jul-Nov plan, paid with 6 instalments, is recorded", () => {
+        const r = plan({ application: ten(JULY), metadata: meta("November 2027", "tenMonths"), amount: 6 * tenMonthly, nowIso: NOW27 });
         assert.equal(r.ok, true);
-        assert.deepEqual(r.update["payments.november_2027"], { amount: 900, paid: true, paidAt: NOW27, reference: REF });
+        assert.deepEqual(r.update["payments.november_2027"], { amount: 1800, paid: true, paidAt: NOW27, reference: REF });
         assert.equal(r.allPaid, false, "paying November first does not finish the plan");
         assert.equal("paymentStatus" in r.update, false);
     });
 
-    test("the last of the Jul-Nov months marks the student fully paid", () => {
+    test("10-month plan: the last of the Jul-Nov months marks the student fully paid", () => {
         const payments = {
             july_2027: { paid: true }, august_2027: { paid: true }, september_2027: { paid: true }, october_2027: { paid: true },
         };
-        const r = plan({ application: app(JULY, { payments }), metadata: meta("November 2027"), amount: 2 * monthly, nowIso: NOW27 });
+        const r = plan({ application: ten(JULY, { payments }), metadata: meta("November 2027", "tenMonths"), amount: 6 * tenMonthly, nowIso: NOW27 });
         assert.equal(r.ok, true);
         assert.equal(r.allPaid, true);
         assert.equal(r.update.paymentStatus, "fully_paid");
@@ -512,9 +524,10 @@ describe("planPaymentUpdate — tuition, 2027 instalments (January to November)"
 describe("scheduledMonthDue (monthly reminders)", () => {
     const july = approvedApp({ enrolmentYear: 2027, paymentPlan: "sixMonths", paymentStartDate: "2027-07-03T08:00:00.000Z" });
 
-    test("an unpaid month in the schedule is due at its instalment count", () => {
-        assert.deepEqual(scheduledMonthDue(july, "august_2027"), { label: "August 2027", instalments: 1, amountCents: 45000 });
-        assert.deepEqual(scheduledMonthDue(july, "november_2027"), { label: "November 2027", instalments: 2, amountCents: 90000 });
+    test("10-month plan: an unpaid month in the schedule is due at its instalment count", () => {
+        const julyTen = { ...july, paymentPlan: "tenMonths" };
+        assert.deepEqual(scheduledMonthDue(julyTen, "august_2027"), { label: "August 2027", instalments: 1, amountCents: 30000 });
+        assert.deepEqual(scheduledMonthDue(julyTen, "november_2027"), { label: "November 2027", instalments: 6, amountCents: 180000 });
     });
 
     test("nothing is due for a paid month, a month outside the schedule, or without a start date", () => {
@@ -528,6 +541,304 @@ describe("scheduledMonthDue (monthly reminders)", () => {
     test("a legacy application uses its N-months-from-start schedule", () => {
         const legacy = approvedApp({ paymentPlan: "tenMonths", paymentStartDate: "2026-11-15T08:00:00.000Z" });
         assert.deepEqual(scheduledMonthDue(legacy, "august_2027"), { label: "August 2027", instalments: 1, amountCents: 30000 });
+    });
+});
+
+describe("flexible 6-month plan — balance and bounds", () => {
+    // 2 subjects, sixMonths: R2700 total. A January 2027 start pays Jan-Jun.
+    const JAN = "2027-01-05T08:00:00.000Z";
+    const JULY = "2027-07-03T08:00:00.000Z";
+    const six = (overrides = {}) => approvedApp({ enrolmentYear: 2027, paymentPlan: "sixMonths", paymentStartDate: JAN, ...overrides });
+    const schedOf = (app) => getScheduledMonthKeys(app.paymentStartDate, "sixMonths", app.enrolmentYear);
+    const bounds = (app, key) => flexibleMonthBounds(app, schedOf(app), key);
+
+    test("the minimum monthly payment is R250", () => {
+        assert.equal(FLEXIBLE_MINIMUM_CENTS, 25000);
+    });
+
+    test("paidTuitionCents sums only months marked paid, in cents", () => {
+        assert.equal(paidTuitionCents({}), 0);
+        assert.equal(paidTuitionCents({ payments: {} }), 0);
+        assert.equal(paidTuitionCents({ payments: {
+            january_2027: { paid: true, amount: 366.67 },
+            february_2027: { paid: true, amount: 366.67 },
+            march_2027: { paid: true, amount: 366.67 }, // 3 x 36667 = 110001, no float drift
+            april_2027: { paid: false, amount: 500 },
+        } }), 110001);
+        // 4.35 * 100 is 434.99999999999994 in floating point: must round to 435.
+        assert.equal(paidTuitionCents({ payments: { january_2027: { paid: true, amount: 4.35 } } }), 435);
+    });
+
+    test("admin-marked months count; a paid month with no recorded amount counts as R0", () => {
+        assert.equal(paidTuitionCents({ payments: {
+            january_2027: { paid: true, amount: 300, method: "admin" },
+            february_2027: { paid: true },
+            march_2027: { paid: true, amount: "abc" },
+            april_2027: null,
+        } }), 30000);
+    });
+
+    test("first month of a fresh plan: R250 to the whole balance, even split suggested", () => {
+        assert.deepEqual(bounds(six(), "january_2027"), {
+            totalCents: 270000, paidCents: 0, balanceCents: 270000,
+            minCents: 25000, maxCents: 270000, suggestedCents: 45000, isLast: false, unpaidMonths: 6,
+        });
+    });
+
+    test("the suggestion is the balance split over the unpaid months, rounded up to the cent", () => {
+        const app = six({ payments: { january_2027: { paid: true, amount: 1000 } } });
+        assert.equal(bounds(app, "february_2027").suggestedCents, 34000); // 170000 / 5
+        const one = six({ selectedSubjects: ["Mathematics"] }); // R2200 / 6 = 366.666...
+        assert.equal(bounds(one, "january_2027").suggestedCents, 36667);
+    });
+
+    test("the suggestion never drops below the minimum", () => {
+        // R1000 left over 5 months = R200 each, below R250.
+        const app = six({ payments: { january_2027: { paid: true, amount: 1700 } } });
+        assert.equal(bounds(app, "february_2027").suggestedCents, 25000);
+    });
+
+    test("when less than R250 is left, the minimum is the balance", () => {
+        const app = six({ payments: { january_2027: { paid: true, amount: 2600 } } });
+        const b = bounds(app, "february_2027");
+        assert.equal(b.balanceCents, 10000);
+        assert.equal(b.minCents, 10000);
+        assert.equal(b.maxCents, 10000);
+        assert.equal(b.suggestedCents, 10000);
+    });
+
+    test("the last scheduled month must clear the balance (June for a January start)", () => {
+        const b = bounds(six(), "june_2027");
+        assert.equal(b.isLast, true);
+        assert.equal(b.minCents, 270000);
+        assert.equal(b.maxCents, 270000);
+        assert.equal(b.suggestedCents, 270000);
+        assert.equal(bounds(six(), "may_2027").isLast, false);
+    });
+
+    test("a late joiner's last month is November, and it clears the balance (no fold-in)", () => {
+        const app = six({ paymentStartDate: JULY, payments: { july_2027: { paid: true, amount: 450 } } });
+        const nov = bounds(app, "november_2027");
+        assert.equal(nov.isLast, true);
+        assert.equal(nov.minCents, 225000);
+        assert.equal(nov.suggestedCents, 225000);
+        // 4 unpaid months, Aug-Nov: R2250 / 4.
+        assert.equal(bounds(app, "august_2027").suggestedCents, 56250);
+        assert.equal(bounds(app, "august_2027").unpaidMonths, 4);
+    });
+
+    test("a legacy application's last month is 6 months from its start", () => {
+        const legacy = approvedApp({ paymentPlan: "sixMonths", paymentStartDate: "2026-03-10T08:00:00.000Z" });
+        assert.equal(bounds(legacy, "august_2026").isLast, true);
+        assert.equal(bounds(legacy, "july_2026").isLast, false);
+    });
+
+    test("a paid month or one outside the schedule has no bounds", () => {
+        const app = six({ payments: { january_2027: { paid: true, amount: 450 } } });
+        assert.equal(bounds(app, "january_2027"), null);
+        assert.equal(bounds(app, "july_2027"), null);
+        assert.equal(bounds(app, "december_2026"), null);
+    });
+
+    test("more than 4 subjects is charged as 4", () => {
+        const app = six({ selectedSubjects: ["a", "b", "c", "d", "e"] });
+        assert.equal(bounds(app, "january_2027").balanceCents, 450000);
+    });
+
+    test("nothing left to pay: balance R0, never negative", () => {
+        const app = six({ payments: { january_2027: { paid: true, amount: 3000 } } });
+        const b = bounds(app, "february_2027");
+        assert.equal(b.balanceCents, 0);
+        assert.equal(b.minCents, 0);
+        assert.equal(b.maxCents, 0);
+    });
+});
+
+describe("planPaymentUpdate — flexible 6-month plan", () => {
+    const JAN = "2027-01-05T08:00:00.000Z";
+    const JULY = "2027-07-03T08:00:00.000Z";
+    const NOW27 = "2027-02-03T08:00:00.000Z";
+    const six = (overrides = {}) => approvedApp({ enrolmentYear: 2027, paymentPlan: "sixMonths", paymentStartDate: JAN, ...overrides });
+    const meta = (month, extra = {}) => ({ payment_type: "tuition_fees", payment_plan: "sixMonths", payment_month: month, ...extra });
+    const pay = (app, month, amount) => plan({ application: app, metadata: meta(month), amount, nowIso: NOW27 });
+    const fiveAt250 = {
+        january_2027: { paid: true, amount: 250 }, february_2027: { paid: true, amount: 250 },
+        march_2027: { paid: true, amount: 250 }, april_2027: { paid: true, amount: 250 },
+        may_2027: { paid: true, amount: 250 },
+    };
+
+    test("exactly R250 is accepted and recorded as paid", () => {
+        const r = pay(six(), "February 2027", 25000);
+        assert.equal(r.ok, true);
+        assert.deepEqual(r.update["payments.february_2027"], { amount: 250, paid: true, paidAt: NOW27, reference: REF });
+        assert.equal(r.allPaid, false);
+        assert.equal(r.update.tuitionAmount, 2700);
+        assert.equal(r.update.tuitionPaid, false);
+        assert.equal("paymentStatus" in r.update, false);
+    });
+
+    test("R249.99 is rejected as below the minimum, with the amounts in the message", () => {
+        const r = pay(six(), "February 2027", 24999);
+        assert.equal(r.ok, false);
+        assert.equal(r.reason, "below_minimum");
+        assert.match(r.message, /R249\.99/);
+        assert.match(r.message, /R250\.00/);
+        assert.match(r.message, /February 2027/);
+    });
+
+    test("an amount between the minimum and the balance is accepted (no fixed instalment)", () => {
+        const r = pay(six(), "January 2027", 123456);
+        assert.equal(r.ok, true);
+        assert.equal(r.update["payments.january_2027"].amount, 1234.56);
+    });
+
+    test("paying the whole balance in any month finishes the plan", () => {
+        const r = pay(six(), "February 2027", 270000);
+        assert.equal(r.ok, true);
+        assert.equal(r.allPaid, true);
+        assert.equal(r.update.paymentStatus, "fully_paid");
+        assert.equal(r.update.tuitionPaid, true);
+    });
+
+    test("one cent more than the balance is rejected", () => {
+        const r = pay(six(), "February 2027", 270001);
+        assert.equal(r.ok, false);
+        assert.equal(r.reason, "above_balance");
+        assert.match(r.message, /R2700\.00/);
+        assert.match(r.message, /R2700\.01/);
+    });
+
+    test("the balance is the plan total minus what has been paid", () => {
+        const app = six({ payments: { january_2027: { paid: true, amount: 2000 } } });
+        assert.equal(pay(app, "March 2027", 70001).reason, "above_balance");
+        const r = pay(app, "March 2027", 70000);
+        assert.equal(r.ok, true);
+        assert.equal(r.allPaid, true);
+    });
+
+    test("when less than R250 is left, exactly the balance is accepted and less is not", () => {
+        const app = six({ payments: { january_2027: { paid: true, amount: 2600 } } });
+        assert.equal(pay(app, "February 2027", 9999).reason, "below_minimum");
+        const r = pay(app, "February 2027", 10000);
+        assert.equal(r.ok, true);
+        assert.equal(r.update.paymentStatus, "fully_paid");
+    });
+
+    test("the last scheduled month must clear the balance exactly", () => {
+        const app = six({ payments: fiveAt250 }); // R1250 paid, R1450 left
+        const short = pay(app, "June 2027", 144999);
+        assert.equal(short.ok, false);
+        assert.equal(short.reason, "last_month_must_clear");
+        assert.match(short.message, /June 2027/);
+        assert.match(short.message, /R1450\.00/);
+        assert.equal(pay(app, "June 2027", 145001).reason, "above_balance");
+        const r = pay(app, "June 2027", 145000);
+        assert.equal(r.ok, true);
+        assert.equal(r.allPaid, true);
+        assert.equal(r.update.paymentStatus, "fully_paid");
+    });
+
+    test("paying the last month early must still clear the whole balance", () => {
+        assert.equal(pay(six(), "June 2027", 100000).reason, "last_month_must_clear");
+        assert.equal(pay(six(), "June 2027", 270000).allPaid, true);
+    });
+
+    test("a late joiner may pay R300 in July, and November must clear the balance", () => {
+        const late = six({ paymentStartDate: JULY });
+        const july = plan({ application: late, metadata: meta("July 2027"), amount: 30000, nowIso: JULY });
+        assert.equal(july.ok, true);
+        const paid = six({ paymentStartDate: JULY, payments: {
+            july_2027: { paid: true, amount: 450 }, august_2027: { paid: true, amount: 450 },
+            september_2027: { paid: true, amount: 450 }, october_2027: { paid: true, amount: 450 },
+        } });
+        // R900 left: November pays exactly that (not "2 instalments" on top).
+        assert.equal(pay(paid, "November 2027", 89999).reason, "last_month_must_clear");
+        const nov = pay(paid, "November 2027", 90000);
+        assert.equal(nov.ok, true);
+        assert.equal(nov.allPaid, true);
+    });
+
+    test("nothing left to pay: another month's payment is rejected as already paid", () => {
+        const app = six({ payments: { january_2027: { paid: true, amount: 2700 } } });
+        const r = pay(app, "February 2027", 25000);
+        assert.equal(r.ok, false);
+        assert.equal(r.reason, "already_paid");
+    });
+
+    test("month already paid / not in the schedule are checked before the amount", () => {
+        const app = six({ payments: { january_2027: { paid: true, amount: 250 } } });
+        assert.equal(pay(app, "January 2027", 1).reason, "month_already_paid");
+        assert.equal(pay(app, "July 2027", 1).reason, "month_not_in_schedule");
+    });
+
+    test("the amount comes from Paystack, never from the metadata", () => {
+        const r = plan({ application: six(), metadata: meta("February 2027", { monthly_amount: "2700.00" }),
+            amount: 25000, nowIso: NOW27 });
+        assert.equal(r.ok, true);
+        assert.equal(r.allPaid, false);
+        assert.equal(r.update["payments.february_2027"].amount, 250);
+        const low = plan({ application: six(), metadata: meta("February 2027", { monthly_amount: "100.00" }),
+            amount: 24999, nowIso: NOW27 });
+        assert.equal(low.reason, "below_minimum");
+    });
+
+    test("first_payment goes to the first unpaid month under the same bounds", () => {
+        const app = six({ payments: { january_2027: { paid: true, amount: 250 } } });
+        assert.equal(pay(app, "first_payment", 24999).reason, "below_minimum");
+        const r = pay(app, "first_payment", 25000);
+        assert.equal(r.ok, true);
+        assert.equal(r.update["payments.february_2027"].paid, true);
+        // Only June left: first_payment is the last month, so it must clear the balance.
+        assert.equal(pay(six({ payments: fiveAt250 }), "first_payment", 25000).reason, "last_month_must_clear");
+    });
+
+    test("a legacy (pre-2027) 6-month plan is flexible too, at 2027 prices", () => {
+        const legacy = approvedApp({ paymentPlan: "sixMonths", paymentStartDate: "2026-03-10T08:00:00.000Z",
+            payments: { march_2026: { paid: true, amount: 500 } } });
+        assert.equal(pay(legacy, "April 2026", 25000).ok, true);
+        assert.equal(pay(legacy, "August 2026", 219999).reason, "last_month_must_clear");
+        assert.equal(pay(legacy, "August 2026", 220000).allPaid, true);
+    });
+
+    test("more than 4 subjects is charged as 4", () => {
+        const app = six({ selectedSubjects: ["a", "b", "c", "d", "e"] });
+        assert.equal(pay(app, "February 2027", 450001).reason, "above_balance");
+        assert.equal(pay(app, "February 2027", 450000).allPaid, true);
+    });
+});
+
+describe("scheduledMonthDue and reminderBody — flexible 6-month plan", () => {
+    const july = approvedApp({ enrolmentYear: 2027, paymentPlan: "sixMonths", paymentStartDate: "2027-07-03T08:00:00.000Z" });
+
+    test("a middle month is due at the minimum, with the balance", () => {
+        assert.deepEqual(scheduledMonthDue(july, "august_2027"), {
+            label: "August 2027", instalments: 1, flexible: true, isLast: false,
+            minCents: 25000, balanceCents: 270000, amountCents: 25000,
+        });
+    });
+
+    test("the last month is due at the whole balance", () => {
+        const due = scheduledMonthDue(july, "november_2027");
+        assert.equal(due.isLast, true);
+        assert.equal(due.amountCents, 270000);
+    });
+
+    test("nothing is due once the balance is cleared", () => {
+        const cleared = { ...july, payments: { july_2027: { paid: true, amount: 2700 } } };
+        assert.equal(scheduledMonthDue(cleared, "august_2027"), null);
+    });
+
+    test("the reminder text states the minimum and balance, or what clears it", () => {
+        const mid = reminderBody("Jane", "August 2027", scheduledMonthDue(july, "august_2027"));
+        assert.equal(mid, "Hi Jane, your August 2027 payment is due today: at least R250.00 (balance R2700.00).");
+        const last = reminderBody("Jane", "November 2027", scheduledMonthDue(july, "november_2027"));
+        assert.equal(last, "Hi Jane, your November 2027 payment is due today: R2700.00 to clear your balance.");
+    });
+
+    test("the 10-month reminder keeps the fixed amount; a missing name says 'there'", () => {
+        const ten = { ...july, paymentPlan: "tenMonths" };
+        assert.equal(reminderBody(undefined, "August 2027", scheduledMonthDue(ten, "august_2027")),
+            "Hi there, your August 2027 instalment of R300.00 is due today.");
     });
 });
 

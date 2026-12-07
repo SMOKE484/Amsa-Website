@@ -1,0 +1,506 @@
+[
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: minimum is R249.99",
+    "from": "const FLEXIBLE_MINIMUM_CENTS = 25000;",
+    "to": "const FLEXIBLE_MINIMUM_CENTS = 24999;"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: unpaid entries count toward the balance",
+    "from": "if (p && p.paid === true && typeof p.amount === \"number\"",
+    "to": "if (p && typeof p.amount === \"number\""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: rand amounts not rounded to cents",
+    "from": "total += Math.round(p.amount * 100);",
+    "to": "total += p.amount * 100;"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: non-numeric amounts counted",
+    "from": "typeof p.amount === \"number\" && Number.isFinite(p.amount)",
+    "to": "true"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: balance can go negative",
+    "from": "const balanceCents = Math.max(totalCents - paidCents, 0);\n    const isLast = index === schedule.length - 1;",
+    "to": "const balanceCents = totalCents - paidCents;\n    const isLast = index === schedule.length - 1;"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: second-to-last month treated as last",
+    "from": "const isLast = index === schedule.length - 1;",
+    "to": "const isLast = index === schedule.length - 2;"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: last month minimum is R250, not the balance",
+    "from": "const minCents = isLast ? balanceCents : Math.min(FLEXIBLE_MINIMUM_CENTS, balanceCents);",
+    "to": "const minCents = false ? balanceCents : Math.min(FLEXIBLE_MINIMUM_CENTS, balanceCents);"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: minimum not lowered to a small balance",
+    "from": "Math.min(FLEXIBLE_MINIMUM_CENTS, balanceCents);",
+    "to": "FLEXIBLE_MINIMUM_CENTS;"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: suggestion split over all months, not unpaid ones",
+    "from": "const unpaidMonths = schedule.filter((m) => !isPaid(m.key)).length;",
+    "to": "const unpaidMonths = schedule.length;"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: suggestion rounded down",
+    "from": "const even = Math.ceil(balanceCents / unpaidMonths);",
+    "to": "const even = Math.floor(balanceCents / unpaidMonths);"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: suggestion not raised to the minimum",
+    "from": "Math.min(Math.max(even, minCents), maxCents);",
+    "to": "Math.min(even, maxCents);"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: a paid month still has bounds",
+    "from": "    if (isPaid(monthKey)) return null;\n\n    const totalCents",
+    "to": "\n    const totalCents"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: no already_paid when the balance is R0",
+    "from": "        if (b.balanceCents <= 0) return reject(\"already_paid\");\n",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: last month need not clear the balance",
+    "from": "if (b.isLast && paid < b.balanceCents) {",
+    "to": "if (false) {"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: one cent under the minimum accepted",
+    "from": "if (paid < b.minCents) {",
+    "to": "if (paid < b.minCents - 1) {"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: one cent over the balance accepted",
+    "from": "if (paid > b.maxCents) {",
+    "to": "if (paid > b.maxCents + 1) {"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: 6-month fully paid only when every month is paid",
+    "from": "allPaid = paid === b.balanceCents;",
+    "to": "allPaid = schedule.every((m) => m.key === monthKey || isPaid(m.key));"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: 10-month plan made flexible too",
+    "from": "if (paymentPlan === \"sixMonths\") {\n        // Flexible",
+    "to": "if (paymentPlan !== \"upfront\") {\n        // Flexible"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: below_minimum message drops the month",
+    "from": "`${formatRands(b.minCents)} for ${month.label}.`",
+    "to": "`${formatRands(b.minCents)}.`"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: last_month message drops the balance",
+    "from": "your remaining balance of ${formatRands(b.balanceCents)}. This payment",
+    "to": "your remaining balance. This payment"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: reminder sent when the balance is cleared",
+    "from": "        if (b.balanceCents <= 0) return null;\n",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: reminder wording for last / middle month swapped",
+    "from": "return due.isLast",
+    "to": "return !due.isLast"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "server: reminder 'there' fallback dropped",
+    "from": "const hi = `Hi ${firstName || \"there\"}`;",
+    "to": "const hi = `Hi ${firstName}`;"
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser: minimum differs from the server (parity)",
+    "from": "export const FLEXIBLE_MINIMUM_CENTS = 25000;",
+    "to": "export const FLEXIBLE_MINIMUM_CENTS = 20000;"
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser: suggestion rounded down (parity)",
+    "from": "const even = Math.ceil(balanceCents / unpaidMonths);",
+    "to": "const even = Math.floor(balanceCents / unpaidMonths);"
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser: last month not detected (parity)",
+    "from": "const isLast = index === schedule.length - 1;",
+    "to": "const isLast = false;"
+  },
+  {
+    "suite": "node",
+    "file": "applicationScripts/feeRules.js",
+    "name": "browser: unpaid entries counted (parity)",
+    "from": "if (p && p.paid === true && typeof p.amount === 'number'",
+    "to": "if (p && typeof p.amount === 'number'"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "parse: 3 decimals accepted",
+    "from": "(?:[.,](\\d{1,2}))?$",
+    "to": "(?:[.,](\\d{1,3}))?$"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "parse: '450.5' read as R450.05",
+    "from": "Number((match[2] || '0').padEnd(2, '0'))",
+    "to": "Number(match[2] || '0')"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "check: no message for an empty amount",
+    "from": "    if (typeof text !== 'string' || text.trim() === '') return { ok: false, error: 'Enter an amount to pay.' };\n",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "check: last month need not clear the balance",
+    "from": "if (bounds.isLast && cents !== bounds.balanceCents) {",
+    "to": "if (false) {"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "check: one cent under the minimum accepted",
+    "from": "if (cents < bounds.minCents) {",
+    "to": "if (cents < bounds.minCents - 1) {"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "check: one cent over the balance accepted",
+    "from": "if (cents > bounds.maxCents) {",
+    "to": "if (cents > bounds.maxCents + 1) {"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "summary: fully_paid status ignored",
+    "from": "const fullyPaid = application.tuitionPaid === true || application.paymentStatus === 'fully_paid';",
+    "to": "const fullyPaid = application.tuitionPaid === true;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "summary: earliest payment shown as last",
+    "from": ".sort((a, b) => new Date(a) - new Date(b));",
+    "to": ".sort((a, b) => new Date(b) - new Date(a));"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "summary: balance can go negative",
+    "from": "balanceCents: Math.max(totalCents - paidCents, 0), lastPaymentDate",
+    "to": "balanceCents: totalCents - paidCents, lastPaymentDate"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "describeSchedule: 6-month wording dropped",
+    "from": "if (paymentPlan === 'sixMonths') {\n        return schedule.length === 1",
+    "to": "if (false) {\n        return schedule.length === 1"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "rows: 6-month list rendered as fixed instalments",
+    "from": "if (paymentPlan === 'sixMonths') {\n        renderFlexibleMonths(",
+    "to": "if (false) {\n        renderFlexibleMonths("
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "rows: last month editable",
+    "from": "input.readOnly = bounds.isLast;",
+    "to": "input.readOnly = false;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "rows: prefilled with the minimum, not the even split",
+    "from": "input.value = (bounds.suggestedCents / 100).toFixed(2);",
+    "to": "input.value = (bounds.minCents / 100).toFixed(2);"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "rows: not validated while typing",
+    "from": "            input.addEventListener('input', validate);\n",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "rows: not validated on blur",
+    "from": "            input.addEventListener('blur', validate);\n",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "rows: Pay never disabled by a bad amount",
+    "from": "button.disabled = !check.ok;",
+    "to": "button.disabled = false;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "rows: error text not shown",
+    "from": "error.textContent = check.ok ? '' : check.error;",
+    "to": "error.textContent = '';"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "rows: nothing-due state missing",
+    "from": "const nothingDue = !isPaid && bounds.balanceCents === 0;",
+    "to": "const nothingDue = false;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "rows: nothing-due button not marked for ui.js",
+    "from": "        if (nothingDue) button.setAttribute('data-blocked', 'nothing-due');\n",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "rows: paid month shows no amount",
+    "from": "`Paid ${formatRands(Math.round(payment.amount * 100))}` : 'Paid'",
+    "to": "'Paid' : 'Paid'"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "monthAmountCents: unvalidated number",
+    "from": "return input ? parseRandsToCents(input.value) : null;",
+    "to": "return input ? Number(input.value) * 100 : null;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "pay: chosen amount not checked",
+    "from": "                if (!check.ok) throw new Error(`${scheduled.label}: ${check.error}`);\n",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "pay: bounds from stale page data, not the fresh read",
+    "from": "const bounds = flexibleMonthBounds(current, schedule, scheduled.key);",
+    "to": "const bounds = flexibleMonthBounds(applicationData, schedule, scheduled.key);"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "pay: Paystack charged the even split, not the chosen amount",
+    "from": "monthlyAmount = check.cents;",
+    "to": "monthlyAmount = bounds.suggestedCents;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "pay: lock not claimed before the first await",
+    "from": "    // Claim the lock before the first await, so a double click can't open two popups.\n    paymentState.isProcessing = true;\n",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "pay: lock not released after the already-paid check",
+    "from": "showToast(`${month} is already paid.`, 'info');\n                paymentState.isProcessing = false;",
+    "to": "showToast(`${month} is already paid.`, 'info');"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "card: 6-month card charges straight away",
+    "from": "if (paymentPlan !== 'sixMonths') {\n        return initiateTuitionPayment(applicationData, paymentPlan, null);",
+    "to": "if (true) {\n        return initiateTuitionPayment(applicationData, paymentPlan, null);"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "card: plan not saved",
+    "from": "    await savePaymentPlan(applicationData.id, paymentPlan);\n    applicationData.paymentPlan",
+    "to": "    applicationData.paymentPlan"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "card: no refresh to show the months",
+    "from": "    if (window.loadDashboardData) window.loadDashboardData(applicationData.id);\n    return 'choose-amount';",
+    "to": "    return 'choose-amount';"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "savePaymentPlan: start date overwritten",
+    "from": "if (!docSnap.exists() || !docSnap.data().paymentStartDate) {",
+    "to": "if (true) {"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/ui.js",
+    "name": "ui: blocked month re-enabled by the dashboard refresh",
+    "from": "if (button.hasAttribute('data-blocked')) {",
+    "to": "if (false) {"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/ui.js",
+    "name": "ui: summary card not updated by the dashboard",
+    "from": "        updatePaymentSummaryCard(data);\n",
+    "to": ""
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/ui.js",
+    "name": "ui: summary card shown with no plan",
+    "from": "if (!summary) {\n        card.style.display = 'none';\n        return;\n    }",
+    "to": "if (!summary) {\n        return;\n    }"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/ui.js",
+    "name": "ui: no 'all paid' message",
+    "from": "? `${formatRands(0)} — all paid, thank you!`",
+    "to": "? formatRands(0)"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/ui.js",
+    "name": "ui: plan notes ignore the plan",
+    "from": "describeSchedule(scheduleFor(applicationData, plan), plan)",
+    "to": "describeSchedule(scheduleFor(applicationData, plan))"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/main.js",
+    "name": "main: month button ignores the amount box",
+    "from": "initiateTuitionPayment(applicationData, paymentPlan, month, monthAmountCents(month))",
+    "to": "initiateTuitionPayment(applicationData, paymentPlan, month, null)"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/main.js",
+    "name": "main: plan card charges directly",
+    "from": "const opened = await startPlanFromCard(applicationData, paymentPlan);",
+    "to": "const opened = await initiateTuitionPayment(applicationData, paymentPlan, null);"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/main.js",
+    "name": "main: confirm modal ignores the plan",
+    "from": "<p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan), paymentPlan)",
+    "to": "<p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan))"
+  },
+  {
+    "suite": "browser",
+    "file": "scripts/admin.js",
+    "name": "admin: schedule shows the expected amount for paid months",
+    "from": "isPaid && typeof payment.amount === 'number' ? payment.amount : expectedCents / 100",
+    "to": "expectedCents / 100"
+  },
+  {
+    "suite": "browser",
+    "file": "scripts/admin.js",
+    "name": "admin: no balance line",
+    "from": "const summary = feeRules.tuitionSummary({ ...app, paymentPlan });",
+    "to": "const summary = { totalCents: 0, paidCents: 0, balanceCents: 0 };"
+  },
+  {
+    "suite": "browser",
+    "file": "scripts/admin.js",
+    "name": "admin: 6-month amount typed by the admin not checked",
+    "from": "const check = feeRules.checkFlexibleAmount(typed, bounds);",
+    "to": "const check = { ok: true, cents: Math.round(parseFloat(typed) * 100) };"
+  },
+  {
+    "suite": "browser",
+    "file": "scripts/admin.js",
+    "name": "admin: fully paid decided by months, not balance",
+    "from": "? feeRules.tuitionSummary({ ...freshData, paymentPlan: plan, payments: freshPayments }).balanceCents === 0",
+    "to": "? schedule.every(m => freshPayments[m.key]?.paid === true)"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/feeRules.js",
+    "name": "modal suggestion ignores paid months",
+    "from": "const month = schedule.find((m) => !(payments[m.key] && payments[m.key].paid === true));",
+    "to": "const month = schedule[0];"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "modal suggests total / 6",
+    "from": "(suggested ${formatRands(suggestedFirstMonthCents(applicationData) || monthlyCalculation.monthlyAmount)})",
+    "to": "(suggested ${formatRands(monthlyCalculation.monthlyAmount)})"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/main.js",
+    "name": "main.js modal suggests total / 6",
+    "from": "(suggested ${formatRands(suggestedFirstMonthCents(applicationData) || monthlyCalculation.monthlyAmount)})",
+    "to": "(suggested ${formatRands(monthlyCalculation.monthlyAmount)})"
+  }
+]

@@ -1396,6 +1396,39 @@ header.scrolled {
     gap: 4px;
 }
 
+/* Flexible 6-month plan: amount box, its limits and inline error */
+.month-amount-input {
+    width: 100%;
+    max-width: 220px;
+    padding: 10px 12px;
+    font-size: 16px; /* 16px+ stops iOS zooming the page on focus */
+    border: 2px solid var(--gray-300);
+    border-radius: var(--radius-sm);
+    background: #fff;
+}
+
+.month-amount-input:focus {
+    outline: none;
+    border-color: var(--teal);
+}
+
+.month-amount-input[readonly] {
+    background: var(--gray-100);
+}
+
+.month-amount-input[aria-invalid="true"] {
+    border-color: var(--danger);
+}
+
+.month-info .field-error {
+    color: var(--danger);
+    font-weight: var(--font-weight-semibold);
+}
+
+.month-info .field-error:empty {
+    display: none;
+}
+
 .month-name {
     font-weight: var(--font-weight-semibold);
     color: var(--navy);

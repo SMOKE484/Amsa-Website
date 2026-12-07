@@ -108,8 +108,8 @@
     "suite": "node",
     "file": "functions/paymentRules.js",
     "name": "allPaid never true",
-    "from": "const allPaid = schedule.every((m) => m.key === monthKey || isPaid(m.key));",
-    "to": "const allPaid = false;"
+    "from": "allPaid = schedule.every((m) => m.key === monthKey || isPaid(m.key));",
+    "to": "allPaid = false;"
   },
   {
     "suite": "node",

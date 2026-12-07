@@ -26,7 +26,7 @@
     <h1>AMSA Bug Fix Tests</h1>
     <p class="subtitle">Verifies the 6 HIGH-priority bug fixes. Open via Live Server or <code>firebase serve</code>.</p>
 
-    <!-- Minimal DOM stubs required by dashboard.js (Bug 5 test) -->
+    <!-- Minimal DOM stubs for the dashboard (ui.js / payments.js imports) -->
     <div id="dashboardSection" style="display:none"></div>
     <div id="applicationSection" style="display:none"></div>
     <div id="applicationStatus" style="display:none"></div>
@@ -90,6 +90,12 @@
             </div>
         </div>
         <div id="monthlyPayments"></div>
+        <div id="paymentSummaryCard" style="display:none">
+            <div id="summaryTotalAmount"></div>
+            <div id="summaryAmountPaid"></div>
+            <div id="summaryBalance"></div>
+            <div id="summaryLastPaymentDate"></div>
+        </div>
     </div>
 
     <!-- Minimal DOM stubs required by tripScripts (constants.js reads these
@@ -281,26 +287,17 @@
 
         // BUG 5 — stacking delegated click listener
         await test(
-            'Bug 5 — monthlyPaymentListenerAdded flag guards the delegated click listener',
-            'source verification',
+            'Bug 5 — the month Pay buttons have one click listener, attached once at start-up',
+            'source verification (dashboard.js, which had the flag, was dead code and is deleted)',
             async () => {
-                const src = await fetch('../applicationScripts/dashboard.js').then(r => r.text());
-
-                // Flag must be declared at module level
-                assert(
-                    src.includes('monthlyPaymentListenerAdded'),
-                    'monthlyPaymentListenerAdded flag not found in dashboard.js'
-                );
-
-                // The delegated click listener must be wrapped by the flag
-                const flagIdx = src.indexOf('monthlyPaymentListenerAdded = true');
-                assert(flagIdx !== -1, "monthlyPaymentListenerAdded = true assignment not found");
-
-                const afterFlag = src.slice(flagIdx, flagIdx + 400);
-                assert(
-                    afterFlag.includes("document.addEventListener('click'"),
-                    "document click listener not found immediately after the flag is set"
-                );
+                const main = await fetch('../applicationScripts/main.js').then(r => r.text());
+                const calls = main.match(/^\s*initializeMonthlyPayments\(\);/gm) || [];
+                assert(calls.length === 1, `initializeMonthlyPayments() is called ${calls.length} times in main.js`);
+                for (const file of ['payments.js', 'ui.js']) {
+                    const src = await fetch(`../applicationScripts/${file}`).then(r => r.text());
+                    assert(!/addEventListener\('click'[^]{0,300}pay-month-btn/.test(src),
+                        `${file} adds its own click listener for the month Pay buttons`);
+                }
             }
         );
 
@@ -473,7 +470,7 @@
             async () => {
                 const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
                 await withPaymentMocks(approvedApp, { success: true, allPaid: false }, async (m) => {
-                    await initiateTuitionPayment(approvedApp, 'sixMonths', 'April 2026');
+                    await initiateTuitionPayment(approvedApp, 'sixMonths', 'April 2026', 45000);
                     await m.fireCallback({ status: 'success', reference: 'REF_MONTH' });
                     assert(m.writes.length === 0, `Client wrote to Firestore: ${JSON.stringify(m.writes)}`);
                     assert(m.toasts().includes('April 2026 payment successful'), `Expected a success toast, got: "${m.toasts()}"`);
@@ -487,7 +484,7 @@
             async () => {
                 const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
                 await withPaymentMocks(approvedApp, { success: true, allPaid: true }, async (m) => {
-                    await initiateTuitionPayment(approvedApp, 'sixMonths', 'August 2026');
+                    await initiateTuitionPayment(approvedApp, 'sixMonths', 'August 2026', 270000); // last month clears the balance
                     await m.fireCallback({ status: 'success', reference: 'REF_LAST' });
                     assert(m.writes.length === 0, `Client wrote to Firestore: ${JSON.stringify(m.writes)}`);
                     assert(m.toasts().includes('All tuition payments completed'), `Expected a completion toast, got: "${m.toasts()}"`);
@@ -500,7 +497,7 @@
             'live execution',
             async () => {
                 const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
-                for (const plan of ['upfront', 'sixMonths']) {
+                for (const plan of ['upfront', 'tenMonths']) { // the 6-month plan card no longer charges (flexible amounts)
                     await withPaymentMocks({ ...approvedApp, paymentPlan: plan }, { success: true, allPaid: plan === 'upfront' }, async (m) => {
                         await initiateTuitionPayment({ ...approvedApp, paymentPlan: plan }, plan, null);
                         await m.fireCallback({ status: 'success', reference: `REF_FIRST_${plan}` });
@@ -522,7 +519,7 @@
                 try {
                     const rejected = { success: false, rejected: true, reason: 'amount_mismatch', message: 'The amount paid is less than the amount due.' };
                     await withPaymentMocks(approvedApp, rejected, async (m) => {
-                        await initiateTuitionPayment(approvedApp, 'sixMonths', 'April 2026');
+                        await initiateTuitionPayment(approvedApp, 'sixMonths', 'April 2026', 45000);
                         await m.fireCallback({ status: 'success', reference: 'REF_REJECTED' });
                         const text = m.toasts();
                         assert(m.writes.length === 0, `Client wrote to Firestore: ${JSON.stringify(m.writes)}`);
@@ -688,7 +685,7 @@
             '2027 fees — no script keeps its own copy of the fee table or a hard-coded fee',
             'source verification',
             async () => {
-                const files = ['applicationScripts/payments.js', 'applicationScripts/dashboard.js', 'applicationScripts/main.js',
+                const files = ['applicationScripts/payments.js', 'applicationScripts/main.js',
                     'applicationScripts/ui.js', 'applicationScripts/database.js', 'scripts/admin.js'];
                 for (const file of files) {
                     const src = await fetch(`../${file}`).then(r => r.text());
@@ -737,19 +734,19 @@
         };
 
         await test(
-            '2027 schedule — a 6-month plan from July shows Jul-Nov, and November asks for 2 instalments',
+            '2027 schedule — a 10-month plan from July shows Jul-Nov, and November asks for 6 instalments',
             'live execution',
             async () => {
                 const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
-                generateMonthlyPayments(app2027(), 'sixMonths');
+                generateMonthlyPayments(app2027({ paymentPlan: 'tenMonths' }), 'tenMonths');
                 const labels = monthButtons().map(b => b.getAttribute('data-month'));
                 assert(JSON.stringify(labels) === JSON.stringify(['July 2027', 'August 2027', 'September 2027', 'October 2027', 'November 2027']),
                     `Months shown: ${labels}`);
-                assert(monthRow('July 2027').textContent.includes('R450.00'), `July row: ${monthRow('July 2027').textContent}`);
+                assert(monthRow('July 2027').textContent.includes('R300.00'), `July row: ${monthRow('July 2027').textContent}`);
                 const nov = monthRow('November 2027').textContent;
-                assert(nov.includes('R900.00'), `November should cost 2 × R450: ${nov}`);
-                assert(/2 instalments/.test(nov), `November should say it covers 2 instalments: ${nov}`);
-                assert(document.getElementById('monthlyPayments').textContent.includes('R2700.00'), 'The total should still be R2700.00');
+                assert(nov.includes('R1800.00'), `November should cost 6 × R300: ${nov}`);
+                assert(/6 instalments/.test(nov), `November should say it covers 6 instalments: ${nov}`);
+                assert(document.getElementById('monthlyPayments').textContent.includes('R3000.00'), 'The total should still be R3000.00');
             }
         );
 
@@ -779,22 +776,22 @@
         );
 
         await test(
-            '2027 schedule — paying November opens Paystack for 2 instalments',
+            '2027 schedule — 10-month plan: paying November opens Paystack for 6 instalments',
             'live execution',
             async () => {
                 const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
-                const doc = app2027();
+                const doc = app2027({ paymentPlan: 'tenMonths' });
                 await withPaymentMocks(doc, { success: true }, async (m) => {
-                    const opened = await initiateTuitionPayment(doc, 'sixMonths', 'November 2027');
+                    const opened = await initiateTuitionPayment(doc, 'tenMonths', 'November 2027');
                     const cfg = m.getConfig();
                     assert(opened && cfg, 'Paystack was not opened');
-                    assert(cfg.amount === 90000, `Expected 90000 cents, got ${cfg.amount}`);
+                    assert(cfg.amount === 180000, `Expected 180000 cents, got ${cfg.amount}`);
                     assert(cfg.metadata.payment_month === 'November 2027', `payment_month: ${cfg.metadata.payment_month}`);
                     cfg.onClose();
                 });
                 await withPaymentMocks(doc, { success: true }, async (m) => {
-                    await initiateTuitionPayment(doc, 'sixMonths', 'August 2027');
-                    assert(m.getConfig().amount === 45000, `August should be one instalment, got ${m.getConfig().amount}`);
+                    await initiateTuitionPayment(doc, 'tenMonths', 'August 2027');
+                    assert(m.getConfig().amount === 30000, `August should be one instalment, got ${m.getConfig().amount}`);
                     m.getConfig().onClose();
                 });
             }
@@ -812,18 +809,18 @@
                     assert(m.getConfig().amount === 300000, `Expected 10 × R300 = 300000 cents, got ${m.getConfig().amount}`);
                     m.getConfig().onClose();
                 });
-                const july = app2027();
+                const july = app2027({ paymentPlan: 'tenMonths' });
                 await withPaymentMocks(july, { success: true }, async (m) => {
-                    await initiateTuitionPayment(july, 'sixMonths', null);
-                    assert(m.getConfig().amount === 45000, `A July start's first payment is one instalment, got ${m.getConfig().amount}`);
+                    await initiateTuitionPayment(july, 'tenMonths', null);
+                    assert(m.getConfig().amount === 30000, `A July start's first payment is one instalment, got ${m.getConfig().amount}`);
                     m.getConfig().onClose();
                 });
                 // Same rule as the server: it pays the first UNPAID month.
-                const julyToOctPaid = app2027({ payments: { july_2027: { paid: true }, august_2027: { paid: true },
+                const julyToOctPaid = app2027({ paymentPlan: 'tenMonths', payments: { july_2027: { paid: true }, august_2027: { paid: true },
                     september_2027: { paid: true }, october_2027: { paid: true } } });
                 await withPaymentMocks(julyToOctPaid, { success: true }, async (m) => {
-                    await initiateTuitionPayment(julyToOctPaid, 'sixMonths', null);
-                    assert(m.getConfig().amount === 90000, `Next unpaid month is November (2 instalments), got ${m.getConfig().amount}`);
+                    await initiateTuitionPayment(julyToOctPaid, 'tenMonths', null);
+                    assert(m.getConfig().amount === 180000, `Next unpaid month is November (6 instalments), got ${m.getConfig().amount}`);
                 });
             }
         );
@@ -874,7 +871,10 @@
                 const { updateDashboardUI } = await import('../applicationScripts/ui.js');
                 updateDashboardUI(app2027({ paymentPlan: undefined }));
                 const six = document.getElementById('sixMonthsNote').textContent;
-                assert(/July/.test(six) && /November/.test(six) && /2 instalments/.test(six), `6-month note: "${six}"`);
+                assert(/July/.test(six) && /November/.test(six) && !/instalments/.test(six), `6-month note: "${six}"`);
+                assert(/R250/.test(six) && /balance/i.test(six), `6-month note should explain the flexible amount: "${six}"`);
+                const ten = document.getElementById('tenMonthsNote').textContent;
+                assert(/July/.test(ten) && /November/.test(ten) && /6 instalments/.test(ten), `10-month note: "${ten}"`);
                 const btn = (plan) => document.querySelector(`#planCardsStub [data-plan="${plan}"]`);
                 assert(!btn('sixMonths').disabled && !btn('tenMonths').disabled, 'Monthly plans should be available in July');
                 assert(!document.querySelector('#paymentPlanSelect option[value="sixMonths"]').disabled, '6-month option should be available');
@@ -889,14 +889,26 @@
             'live execution',
             async () => {
                 const { showPaymentPlanConfirmationModal } = await import('../applicationScripts/payments.js');
-                const done = showPaymentPlanConfirmationModal(app2027({ paymentPlan: undefined }), 'sixMonths');
+                const done = showPaymentPlanConfirmationModal(app2027({ paymentPlan: undefined }), 'tenMonths');
                 const details = document.getElementById('confirmPlanDetails').textContent;
                 document.getElementById('cancelPlanSelection').click();
                 await done;
                 assert(/July 2027 to November 2027/.test(details), `Plan details: "${details}"`);
-                assert(/November 2027 covers 2 instalments/.test(details), `Plan details: "${details}"`);
+                assert(/November 2027 covers 6 instalments/.test(details), `Plan details: "${details}"`);
+                const doneSix = showPaymentPlanConfirmationModal(app2027({ paymentPlan: undefined }), 'sixMonths');
+                const sixDetails = document.getElementById('confirmPlanDetails').textContent;
+                document.getElementById('cancelPlanSelection').click();
+                await doneSix;
+                assert(/July 2027 to November 2027/.test(sixDetails) && /R250/.test(sixDetails) && !/instalments/.test(sixDetails),
+                    `6-month plan details should describe the flexible amount: "${sixDetails}"`);
+                // A July joiner pays over 5 months: the suggestion is R2700 / 5, not / 6.
+                assert(sixDetails.includes('R540.00') && !sixDetails.includes('R450.00'),
+                    `6-month suggestion should match the month list (R540.00 for Jul-Nov): "${sixDetails}"`);
+                const mainSrc = await fetch('../applicationScripts/main.js').then(r => r.text());
+                assert(mainSrc.includes('suggestedFirstMonthCents(applicationData)'), 'main.js plan-confirm modal does not use the same 6-month suggestion');
                 const src = await fetch('../applicationScripts/main.js').then(r => r.text());
-                assert(src.includes('describeSchedule('), 'main.js plan-confirm modal does not describe the schedule');
+                assert(src.includes('describeSchedule(scheduleFor(applicationData, paymentPlan), paymentPlan)'),
+                    'main.js plan-confirm modal does not describe the schedule for the chosen plan');
             }
         );
 
@@ -927,7 +939,7 @@
             'source verification (admin.js runs in a closure and cannot be imported)',
             async () => {
                 const payments = await fetch('../applicationScripts/payments.js').then(r => r.text());
-                const admin = await fetch('../scripts/admin.js').then(r => r.text());
+                const admin = (await fetch('../scripts/admin.js').then(r => r.text())).replace(/\r\n/g, '\n');
                 assert(!/function getMonthNames/.test(payments), 'payments.js still has its own getMonthNames');
                 assert(!/function getMonthNames/.test(admin), 'admin.js still has its own getMonthNames');
                 const body = (name) => {
@@ -939,6 +951,377 @@
                     'renderMonthlyPaymentSchedule does not use feeRules.getScheduledMonthKeys');
                 assert(body('async function markPaymentAsPaid').includes('feeRules.getScheduledMonthKeys('),
                     'markPaymentAsPaid does not use feeRules.getScheduledMonthKeys');
+            }
+        );
+
+        // ════════════════════════════════════════════════════════════════════════
+        // FLEXIBLE 6-MONTH PLAN — one payment per scheduled month, any amount
+        // from min(R250, balance) to the balance; the last month clears it.
+        // The server (planPaymentUpdate) re-checks every bound.
+        // ════════════════════════════════════════════════════════════════════════
+
+        // 2 subjects, sixMonths: R2700. July start: Jul-Nov, November is last.
+        const amountInput = (label) => {
+            const key = label.toLowerCase().replace(/ /g, '_');
+            return document.getElementById(`amount-${key}`);
+        };
+        const amountError = (label) => document.getElementById(`amount-${label.toLowerCase().replace(/ /g, '_')}-error`);
+        const payBtn = (label) => document.querySelector(`#monthlyPayments [data-month="${label}"]`);
+        const typeAmount = (label, value) => {
+            const input = amountInput(label);
+            input.value = value;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+        };
+
+        await test(
+            'Flexible 6-month — amounts typed in rands are read as cents (comma or point), junk is refused',
+            'live execution',
+            async () => {
+                const { parseRandsToCents } = await import('../applicationScripts/feeRules.js');
+                const good = { '450': 45000, '450.5': 45050, '450,50': 45050, 'R 450': 45000, ' 450 ': 45000, 'R250.00': 25000, '0.01': 1 };
+                for (const [text, cents] of Object.entries(good)) {
+                    assert(parseRandsToCents(text) === cents, `"${text}" → ${parseRandsToCents(text)}, expected ${cents}`);
+                }
+                for (const text of ['', '   ', 'abc', '-5', '1.234', '4 50', '450.', '1e3', '12,345.00', null, undefined]) {
+                    assert(parseRandsToCents(text) === null, `"${text}" should be refused, got ${parseRandsToCents(text)}`);
+                }
+            }
+        );
+
+        await test(
+            'Flexible 6-month — checkFlexibleAmount says why an amount is not allowed',
+            'live execution',
+            async () => {
+                const { checkFlexibleAmount } = await import('../applicationScripts/feeRules.js');
+                const mid = { minCents: 25000, maxCents: 270000, balanceCents: 270000, isLast: false };
+                const last = { minCents: 145000, maxCents: 145000, balanceCents: 145000, isLast: true };
+                assert(checkFlexibleAmount('300', mid).ok && checkFlexibleAmount('300', mid).cents === 30000, 'R300 should be fine');
+                assert(checkFlexibleAmount('250', mid).ok, 'exactly R250 should be fine');
+                assert(checkFlexibleAmount('2700', mid).ok, 'the whole balance should be fine');
+                const low = checkFlexibleAmount('249.99', mid);
+                assert(!low.ok && low.error.includes('R250.00'), `249.99: ${JSON.stringify(low)}`);
+                const high = checkFlexibleAmount('2700.01', mid);
+                assert(!high.ok && high.error.includes('R2700.00'), `2700.01: ${JSON.stringify(high)}`);
+                const empty = checkFlexibleAmount('', mid);
+                assert(!empty.ok && /enter an amount/i.test(empty.error), `empty: ${JSON.stringify(empty)}`);
+                const junk = checkFlexibleAmount('abc', mid);
+                assert(!junk.ok && /rands/i.test(junk.error), `abc: ${JSON.stringify(junk)}`);
+                const lastShort = checkFlexibleAmount('1449.99', last);
+                assert(!lastShort.ok && lastShort.error.includes('R1450.00') && /last month/i.test(lastShort.error),
+                    `last month short: ${JSON.stringify(lastShort)}`);
+                assert(checkFlexibleAmount('1450', last).ok, 'the last month paying the balance should be fine');
+                const nothing = checkFlexibleAmount('250', { minCents: 0, maxCents: 0, balanceCents: 0, isLast: false });
+                assert(!nothing.ok && /nothing left/i.test(nothing.error), `balance 0: ${JSON.stringify(nothing)}`);
+            }
+        );
+
+        await test(
+            'Flexible 6-month — tuitionSummary gives total, paid, balance and last payment for every plan',
+            'live execution',
+            async () => {
+                const { tuitionSummary } = await import('../applicationScripts/feeRules.js');
+                assert(tuitionSummary({ selectedSubjects: ['A', 'B'] }) === null, 'No plan → no summary');
+                const six = tuitionSummary(app2027({ payments: {
+                    july_2027: { paid: true, amount: 300, paidAt: '2027-07-04T08:00:00.000Z' },
+                    august_2027: { paid: true, amount: 400, paidAt: '2027-08-02T08:00:00.000Z' },
+                    september_2027: { paid: false, amount: 999 },
+                } }));
+                assert(six.totalCents === 270000 && six.paidCents === 70000 && six.balanceCents === 200000, JSON.stringify(six));
+                assert(six.lastPaymentDate === '2027-08-02T08:00:00.000Z', `last payment: ${six.lastPaymentDate}`);
+                const up = tuitionSummary({ selectedSubjects: ['A', 'B'], paymentPlan: 'upfront', tuitionPaid: true,
+                    lastPaymentDate: '2027-01-02T08:00:00.000Z' });
+                assert(up.totalCents === 250000 && up.paidCents === 250000 && up.balanceCents === 0, `upfront: ${JSON.stringify(up)}`);
+                const fully = tuitionSummary({ selectedSubjects: ['A', 'B'], paymentPlan: 'tenMonths', paymentStatus: 'fully_paid', payments: {} });
+                assert(fully.balanceCents === 0 && fully.paidCents === fully.totalCents, `fully paid: ${JSON.stringify(fully)}`);
+                const over = tuitionSummary(app2027({ payments: { july_2027: { paid: true, amount: 3000 } } }));
+                assert(over.balanceCents === 0, `balance should never be negative: ${over.balanceCents}`);
+            }
+        );
+
+        await test(
+            'Flexible 6-month — the plan-confirm suggestion is the even split for the first unpaid month (none from December)',
+            'live execution',
+            async () => {
+                const { suggestedFirstMonthCents } = await import('../applicationScripts/feeRules.js');
+                assert(suggestedFirstMonthCents(app2027()) === 54000, `July start: ${suggestedFirstMonthCents(app2027())}`);
+                const julyPaid = app2027({ payments: { july_2027: { paid: true, amount: 300 } } });
+                assert(suggestedFirstMonthCents(julyPaid) === 60000, `After R300 in July: ${suggestedFirstMonthCents(julyPaid)}`);
+                assert(suggestedFirstMonthCents(app2027({ paymentStartDate: '2027-12-01T08:00:00.000Z' })) === null, 'December has no monthly schedule');
+            }
+        );
+
+        await test(
+            'Flexible 6-month — each unpaid month has an amount box prefilled with the even split, with min and max shown',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                generateMonthlyPayments(app2027(), 'sixMonths');
+                const july = amountInput('July 2027');
+                assert(july, 'July has no amount box');
+                assert(Number(july.value) === 540, `July should suggest R2700 / 5 = 540, got "${july.value}"`);
+                assert(!july.readOnly, 'A middle month should be editable');
+                const row = monthRow('July 2027').closest('.month-payment-item') || monthRow('July 2027');
+                assert(row.textContent.includes('R250.00') && row.textContent.includes('R2700.00'), `July row should show min and max: "${row.textContent}"`);
+                assert(document.querySelector('label[for="amount-july_2027"]'), 'The amount box has no label');
+                assert(!payBtn('July 2027').disabled, 'Pay should be enabled for a valid suggestion');
+                const nov = amountInput('November 2027');
+                assert(nov.readOnly && Number(nov.value) === 2700, `November (last) should be fixed at the balance: readOnly=${nov.readOnly} value="${nov.value}"`);
+                assert(/remaining balance/i.test(monthRow('November 2027').closest('.month-payment-item').textContent), 'November should say it pays the remaining balance');
+                assert(!/instalments/.test(document.getElementById('monthlyPayments').textContent), 'The 6-month list should not talk about instalments');
+            }
+        );
+
+        await test(
+            'Flexible 6-month — paid months show what was actually paid; the suggestion splits what is left',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                generateMonthlyPayments(app2027({ payments: { july_2027: { paid: true, amount: 300 } } }), 'sixMonths');
+                assert(!amountInput('July 2027'), 'A paid month should have no amount box');
+                const july = monthRow('July 2027').closest('.month-payment-item').textContent;
+                assert(july.includes('R300.00') && /paid/i.test(july), `July row: "${july}"`);
+                assert(Number(amountInput('August 2027').value) === 600, `August should suggest R2400 / 4 = 600, got "${amountInput('August 2027').value}"`);
+                assert(/R2400\.00/.test(document.getElementById('monthlyPayments').textContent), 'The remaining balance R2400.00 should be shown');
+            }
+        );
+
+        await test(
+            'Flexible 6-month — the amount is validated as the student types: Pay is disabled with the reason shown',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                generateMonthlyPayments(app2027(), 'sixMonths');
+                for (const [value, why] of [['249.99', 'R250.00'], ['', 'amount'], ['abc', 'rands'], ['-5', 'rands'], ['1.234', 'rands'], ['2700.01', 'R2700.00']]) {
+                    typeAmount('July 2027', value);
+                    assert(payBtn('July 2027').disabled, `Pay should be disabled for "${value}"`);
+                    const err = amountError('July 2027');
+                    assert(err && err.textContent.includes(why), `Error for "${value}" should mention ${why}: "${err && err.textContent}"`);
+                }
+                typeAmount('July 2027', '300,50');
+                assert(!payBtn('July 2027').disabled, 'Pay should be enabled again for 300,50');
+                assert(amountError('July 2027').textContent.trim() === '', `The error should clear: "${amountError('July 2027').textContent}"`);
+                // One month's bad amount does not block another month.
+                typeAmount('July 2027', '10');
+                assert(!payBtn('August 2027').disabled, 'August should stay payable');
+                // Also checked when the box loses focus (e.g. a pasted value).
+                generateMonthlyPayments(app2027(), 'sixMonths');
+                amountInput('July 2027').value = '1';
+                amountInput('July 2027').dispatchEvent(new Event('blur'));
+                assert(payBtn('July 2027').disabled && amountError('July 2027').textContent.includes('R250.00'),
+                    'An invalid amount should be caught on blur');
+            }
+        );
+
+        await test(
+            'Flexible 6-month — the 10-month plan keeps fixed amounts (no amount box)',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                generateMonthlyPayments(app2027({ paymentPlan: 'tenMonths' }), 'tenMonths');
+                assert(document.querySelectorAll('#monthlyPayments input').length === 0, 'The 10-month list should have no inputs');
+            }
+        );
+
+        await test(
+            'Flexible 6-month — nothing left to pay: no month can be paid, even after the dashboard refreshes the buttons',
+            'live execution',
+            async () => {
+                const { updateDashboardUI } = await import('../applicationScripts/ui.js');
+                // Balance cleared but the status not yet fully_paid (e.g. admin-marked): ui.js must not re-enable Pay.
+                updateDashboardUI(app2027({ paymentPlan: 'sixMonths', payments: { july_2027: { paid: true, amount: 2700 } } }));
+                const enabled = monthButtons().filter(b => !b.disabled).map(b => b.getAttribute('data-month'));
+                assert(enabled.length === 0, `These months can still be paid: ${enabled}`);
+                assert(/nothing left to pay/i.test(document.getElementById('monthlyPayments').textContent),
+                    'The list should say there is nothing left to pay');
+            }
+        );
+
+        await test(
+            'Flexible 6-month — the Pay button reads the amount box (monthAmountCents)',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments, monthAmountCents } = await import('../applicationScripts/payments.js');
+                generateMonthlyPayments(app2027(), 'sixMonths');
+                typeAmount('August 2027', '612,34');
+                assert(monthAmountCents('August 2027') === 61234, `Got ${monthAmountCents('August 2027')}`);
+                typeAmount('August 2027', 'abc');
+                assert(monthAmountCents('August 2027') === null, 'An invalid amount should give null');
+                assert(monthAmountCents('December 2030') === null, 'A month with no box should give null');
+                const main = await fetch('../applicationScripts/main.js').then(r => r.text());
+                assert(/initiateTuitionPayment\(applicationData, paymentPlan, month, monthAmountCents\(month\)\)/.test(main),
+                    'main.js month button does not pass monthAmountCents(month) to initiateTuitionPayment');
+            }
+        );
+
+        await test(
+            'Flexible 6-month — Paystack is charged exactly the amount entered; the metadata carries it',
+            'live execution',
+            async () => {
+                const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
+                const doc = app2027();
+                await withPaymentMocks(doc, { success: true }, async (m) => {
+                    const opened = await initiateTuitionPayment(doc, 'sixMonths', 'July 2027', 30050);
+                    const cfg = m.getConfig();
+                    assert(opened && cfg, 'Paystack was not opened');
+                    assert(cfg.amount === 30050, `Expected 30050 cents, got ${cfg.amount}`);
+                    assert(cfg.metadata.monthly_amount === '300.50', `metadata.monthly_amount: ${cfg.metadata.monthly_amount}`);
+                    assert(cfg.metadata.payment_month === 'July 2027', `payment_month: ${cfg.metadata.payment_month}`);
+                });
+            }
+        );
+
+        await test(
+            'Flexible 6-month — no Paystack for a missing or out-of-range amount, and the student is told why',
+            'live execution',
+            async () => {
+                const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
+                const doc = app2027();
+                for (const [amount, why] of [[undefined, /amount/i], [null, /amount/i], [24999, /R250\.00/], [270001, /R2700\.00/], [100000, /R2700\.00/]]) {
+                    const month = amount === 100000 ? 'November 2027' : 'July 2027';
+                    await withPaymentMocks(doc, { success: true }, async (m) => {
+                        const opened = await initiateTuitionPayment(doc, 'sixMonths', month, amount);
+                        assert(opened === false && !m.getConfig(), `Paystack opened for ${amount} in ${month}`);
+                        assert(why.test(m.toasts()), `Message for ${amount}: "${m.toasts()}"`);
+                    });
+                }
+            }
+        );
+
+        await test(
+            'Flexible 6-month — the bounds are re-checked against a fresh read (another tab already paid)',
+            'live execution',
+            async () => {
+                const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
+                const stale = app2027();
+                const fresh = app2027({ payments: { july_2027: { paid: true, amount: 2600 } } }); // R100 left
+                await withPaymentMocks(fresh, { success: true }, async (m) => {
+                    const opened = await initiateTuitionPayment(stale, 'sixMonths', 'August 2027', 25000);
+                    assert(opened === false && !m.getConfig(), 'Paystack opened for more than the real balance');
+                    assert(/R100\.00/.test(m.toasts()), `The student should see the real balance: "${m.toasts()}"`);
+                });
+            }
+        );
+
+        await test(
+            'Flexible 6-month — a double click opens only one Paystack popup',
+            'live execution',
+            async () => {
+                const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
+                const doc = app2027();
+                await withPaymentMocks(doc, { success: true }, async (m) => {
+                    const realSetup = window.PaystackPop.setup;
+                    let setups = 0;
+                    window.PaystackPop.setup = (cfg) => { setups++; return realSetup(cfg); };
+                    await Promise.all([
+                        initiateTuitionPayment(doc, 'sixMonths', 'July 2027', 30000),
+                        initiateTuitionPayment(doc, 'sixMonths', 'July 2027', 30000),
+                    ]);
+                    assert(setups === 1, `Paystack popups opened: ${setups}`);
+                });
+            }
+        );
+
+        await test(
+            'Flexible 6-month — choosing the 6-month plan card saves the plan and asks for an amount instead of charging',
+            'live execution',
+            async () => {
+                const { startPlanFromCard } = await import('../applicationScripts/payments.js');
+                const doc = app2027({ paymentPlan: undefined, paymentStartDate: undefined });
+                await withPaymentMocks(doc, { success: true }, async (m) => {
+                    let refreshed = false;
+                    window.loadDashboardData = () => { refreshed = true; };
+                    const result = await startPlanFromCard(doc, 'sixMonths');
+                    assert(!m.getConfig(), 'Paystack should not open for the 6-month plan card');
+                    const saved = m.writes.find(w => w.data && w.data.paymentPlan === 'sixMonths');
+                    assert(saved, `The plan was not saved: ${JSON.stringify(m.writes)}`);
+                    assert(refreshed, 'The dashboard should refresh to show the months');
+                    assert(result === 'choose-amount', `result: ${result}`);
+                    assert(/how much/i.test(m.toasts()), `The student should be told to choose an amount: "${m.toasts()}"`);
+                });
+                const ten = app2027({ paymentPlan: undefined });
+                await withPaymentMocks(ten, { success: true }, async (m) => {
+                    await startPlanFromCard(ten, 'tenMonths');
+                    assert(m.getConfig() && m.getConfig().amount === 30000, '10-month plan card should still charge the first instalment');
+                });
+                const main = await fetch('../applicationScripts/main.js').then(r => r.text());
+                assert(main.includes('startPlanFromCard(applicationData, paymentPlan)'), 'main.js plan card does not use startPlanFromCard');
+            }
+        );
+
+        await test(
+            'Flexible 6-month — saving a plan keeps an existing start date (the schedule depends on it)',
+            'live execution',
+            async () => {
+                const { savePaymentPlan } = await import('../applicationScripts/payments.js');
+                const started = app2027();
+                await withPaymentMocks(started, { success: true }, async (m) => {
+                    await savePaymentPlan('student1', 'sixMonths');
+                    const w = m.writes.find(x => x.data && x.data.paymentPlan === 'sixMonths');
+                    assert(w && !('paymentStartDate' in w.data), `Start date overwritten: ${JSON.stringify(w && w.data)}`);
+                });
+                const fresh = app2027({ paymentStartDate: undefined });
+                await withPaymentMocks(fresh, { success: true }, async (m) => {
+                    await savePaymentPlan('student1', 'tenMonths');
+                    const w = m.writes.find(x => x.data && x.data.paymentPlan === 'tenMonths');
+                    assert(w && typeof w.data.paymentStartDate === 'string', `No start date set: ${JSON.stringify(w && w.data)}`);
+                });
+            }
+        );
+
+        await test(
+            'Flexible 6-month — the payment summary card shows total, paid, balance and last payment',
+            'live execution',
+            async () => {
+                const { updatePaymentSummaryCard, updateDashboardUI } = await import('../applicationScripts/ui.js');
+                const text = (id) => document.getElementById(id).textContent;
+                const card = document.getElementById('paymentSummaryCard');
+                updatePaymentSummaryCard({ selectedSubjects: ['A', 'B'] });
+                assert(card.style.display === 'none', 'No plan → the card should be hidden');
+                updatePaymentSummaryCard(app2027({ payments: { july_2027: { paid: true, amount: 300, paidAt: '2027-07-04T08:00:00.000Z' } } }));
+                assert(card.style.display !== 'none', 'The card should be shown for a plan');
+                assert(text('summaryTotalAmount') === 'R2700.00', `Total: ${text('summaryTotalAmount')}`);
+                assert(text('summaryAmountPaid') === 'R300.00', `Paid: ${text('summaryAmountPaid')}`);
+                assert(text('summaryBalance').includes('R2400.00'), `Balance: ${text('summaryBalance')}`);
+                assert(text('summaryLastPaymentDate') !== '-' && text('summaryLastPaymentDate').includes('2027'), `Last payment: ${text('summaryLastPaymentDate')}`);
+                updatePaymentSummaryCard({ selectedSubjects: ['A', 'B'], paymentPlan: 'upfront', tuitionPaid: true, paymentStatus: 'fully_paid' });
+                assert(text('summaryBalance').includes('R0.00') && /all paid/i.test(text('summaryBalance')), `Fully paid: ${text('summaryBalance')}`);
+                card.style.display = 'none';
+                updateDashboardUI(app2027({ paymentPlan: 'sixMonths', payments: { july_2027: { paid: true, amount: 450 } } }));
+                assert(card.style.display !== 'none' && text('summaryBalance').includes('R2250.00'), 'updateDashboardUI should fill the summary card');
+            }
+        );
+
+        await test(
+            'Flexible 6-month — the dead dashboard.js is gone and nothing imports it',
+            'source verification',
+            async () => {
+                const res = await fetch('../applicationScripts/dashboard.js');
+                assert(res.status === 404, `dashboard.js still exists (HTTP ${res.status})`);
+                for (const file of ['payments.js', 'main.js', 'ui.js', 'database.js', 'form.js']) {
+                    const src = await fetch(`../applicationScripts/${file}`).then(r => r.text());
+                    assert(!src.includes('dashboard.js'), `${file} still references dashboard.js`);
+                }
+            }
+        );
+
+        await test(
+            'Flexible 6-month — admin shows amounts actually paid and the balance, and checks a typed 6-month amount',
+            'source verification (admin.js runs in a closure and cannot be imported)',
+            async () => {
+                const admin = (await fetch('../scripts/admin.js').then(r => r.text())).replace(/\r\n/g, '\n');
+                const body = (name) => {
+                    const start = admin.indexOf(name);
+                    assert(start !== -1, `${name} not found in admin.js`);
+                    return admin.slice(start, admin.indexOf('\n    }\n', start));
+                };
+                const render = body('function renderMonthlyPaymentSchedule');
+                assert(render.includes('feeRules.tuitionSummary('), 'renderMonthlyPaymentSchedule does not show the balance from feeRules.tuitionSummary');
+                assert(render.includes("typeof payment.amount === 'number' ? payment.amount :"),
+                    'renderMonthlyPaymentSchedule does not show the amount actually paid');
+                assert(render.includes('feeRules.flexibleMonthBounds('), 'renderMonthlyPaymentSchedule does not use flexibleMonthBounds for 6-month suggestions');
+                const mark = body('async function markPaymentAsPaid');
+                assert(mark.includes('feeRules.checkFlexibleAmount('), 'markPaymentAsPaid does not check a typed 6-month amount');
+                assert(mark.includes('feeRules.tuitionSummary('), 'markPaymentAsPaid does not decide fully_paid from the balance');
             }
         );
 
@@ -1026,30 +1409,20 @@
 
         // BUG 15 — Monthly installment payable twice before button disables
         await test(
-            'Bug 15 — initiateTuitionPayment checks firebaseGetDoc for already-paid month before opening Paystack',
-            'source verification',
+            'Bug 15 — a month already paid (fresh read) opens no Paystack, says so, and releases the payment lock',
+            'live execution',
             async () => {
-                const src = await fetch('../applicationScripts/payments.js').then(r => r.text());
-
-                const fnStart = src.indexOf('export async function initiateTuitionPayment');
-                assert(fnStart !== -1, 'initiateTuitionPayment not found in payments.js');
-
-                // Guard block sits between the isProcessing check and the try {
-                const tryIdx = src.indexOf('\n    try {', fnStart);
-                const guardBlock = src.slice(fnStart, tryIdx === -1 ? fnStart + 800 : tryIdx);
-
-                assert(
-                    guardBlock.includes('firebaseGetDoc'),
-                    'No firebaseGetDoc call in guard section of initiateTuitionPayment'
-                );
-                assert(
-                    guardBlock.includes('checkIfMonthIsPaid'),
-                    'checkIfMonthIsPaid not called in the guard section'
-                );
-                assert(
-                    guardBlock.includes('return false'),
-                    'Early return false not found in the guard section'
-                );
+                const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
+                const app = { ...approvedApp, paymentPlan: 'tenMonths' };
+                const paidFresh = { ...app, payments: { april_2026: { paid: true, amount: 300 } } };
+                await withPaymentMocks(paidFresh, { success: true }, async (m) => {
+                    const opened = await initiateTuitionPayment(app, 'tenMonths', 'April 2026');
+                    assert(opened === false && !m.getConfig(), 'Paystack opened for a month the server already has as paid');
+                    assert(/already paid/i.test(m.toasts()), `Toast: "${m.toasts()}"`);
+                    // The lock was released: another month can still be paid.
+                    const next = await initiateTuitionPayment(app, 'tenMonths', 'May 2026');
+                    assert(next === true && m.getConfig(), 'The payment lock was left set after the already-paid check');
+                });
             }
         );
 

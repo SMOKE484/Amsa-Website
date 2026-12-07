@@ -73,8 +73,8 @@
     "suite": "browser",
     "file": "applicationScripts/feeRules.js",
     "name": "fully_paid not treated as registered",
-    "from": "|| application.paymentStatus === 'fully_paid';",
-    "to": ";"
+    "from": "const paid = application.paymentStatus === 'application_paid' || application.paymentStatus === 'fully_paid';",
+    "to": "const paid = application.paymentStatus === 'application_paid';"
   },
   {
     "suite": "browser",

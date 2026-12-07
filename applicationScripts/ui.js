@@ -4,7 +4,7 @@ import { elements, subjects } from './constants.js';
 import { updateProgressIndicator } from './utilities.js';
 // Import necessary payment functions used by the UI updates
 import { calculateSubjectFees, calculateMonthlyAmount, generateMonthlyPayments, PLAN_UNAVAILABLE_MESSAGE } from './payments.js';
-import { registrationFeeShownCents, upfrontSavingCents, formatRands, scheduleFor, describeSchedule } from './feeRules.js';
+import { registrationFeeShownCents, upfrontSavingCents, formatRands, scheduleFor, describeSchedule, tuitionSummary } from './feeRules.js';
 
 /**
  * Shows the specified section and hides others.
@@ -139,6 +139,8 @@ export function updateDashboardUI(data) {
         updateSummarySection(data);
         // Show/hide payment cards vs monthly list based on plan and status
         updatePaymentDisplay(data); // This now also handles generating monthly payments if needed
+        // Total / paid / balance / last payment for the chosen plan
+        updatePaymentSummaryCard(data);
 
 
     } catch (error) {
@@ -351,8 +353,37 @@ function updateInstalmentPlanNotes(applicationData) {
     for (const plan of ['sixMonths', 'tenMonths']) {
         const note = document.getElementById(`${plan}Note`);
         if (!note) continue;
-        note.textContent = describeSchedule(scheduleFor(applicationData, plan)) || PLAN_UNAVAILABLE_MESSAGE;
+        note.textContent = describeSchedule(scheduleFor(applicationData, plan), plan) || PLAN_UNAVAILABLE_MESSAGE;
     }
+}
+
+/**
+ * The Payment Summary card: plan total (today's price, as the server
+ * enforces it), amount paid, balance and last payment date. Hidden until a
+ * plan is chosen.
+ * @param {object} applicationData - The application data.
+ */
+export function updatePaymentSummaryCard(applicationData) {
+    const card = document.getElementById('paymentSummaryCard');
+    if (!card) return;
+    const summary = tuitionSummary(applicationData);
+    if (!summary) {
+        card.style.display = 'none';
+        return;
+    }
+    const set = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+    };
+    set('summaryTotalAmount', formatRands(summary.totalCents));
+    set('summaryAmountPaid', formatRands(summary.paidCents));
+    set('summaryBalance', summary.balanceCents === 0
+        ? `${formatRands(0)} — all paid, thank you!`
+        : formatRands(summary.balanceCents));
+    const balanceEl = document.getElementById('summaryBalance');
+    if (balanceEl) balanceEl.style.color = summary.balanceCents > 0 ? '#d32f2f' : '#2e7d32';
+    set('summaryLastPaymentDate', summary.lastPaymentDate ? formatDate(summary.lastPaymentDate) : '-');
+    card.style.display = 'block';
 }
 
 /**
@@ -516,7 +547,11 @@ function updatePaymentDisplay(applicationData) {
             const month = button.getAttribute('data-month');
             const isMonthPaid = checkIfMonthIsPaid(applicationData, month); // Use helper
 
-            if (isMonthPaid) {
+            // A 6-month row whose amount is invalid, or with nothing left to
+            // pay, keeps its own disabled state and label (payments.js).
+            if (button.hasAttribute('data-blocked')) {
+                 disableButton = true;
+            } else if (isMonthPaid) {
                  disableButton = true; // Keep it disabled if paid
                  button.textContent = '✓ Paid';
                  button.classList.remove('btn-primary'); // Ensure correct styling

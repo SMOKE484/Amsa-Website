@@ -6,7 +6,7 @@ const axios = require("axios");
 const crypto = require("crypto");
 const { PDFDocument, StandardFonts, rgb } = require("pdf-lib");
 const {
-    planPaymentUpdate, scheduledMonthDue, monthLabelToKey, paymentBelongsTo, parseMetadata, cachedVerificationResult,
+    planPaymentUpdate, scheduledMonthDue, reminderBody, monthLabelToKey, paymentBelongsTo, parseMetadata, cachedVerificationResult,
 } = require("./paymentRules");
 
 admin.initializeApp();
@@ -205,14 +205,13 @@ exports.sendMonthlyPaymentReminders = onSchedule(
                 if (!due) {
                     skipped++; continue;
                 }
-                // November can carry several instalments (2027 schedule).
-                const monthlyAmount = `R${(due.amountCents / 100).toFixed(2)}`;
-
                 const result = await admin.messaging().sendEachForMulticast({
                     tokens: student.pushTokens,
                     notification: {
                         title: "Tuition Payment Due",
-                        body: `Hi ${student.firstName || "there"}, your ${currentMonthDisplay} installment of ${monthlyAmount} is due today.`
+                        // 10-month: the fixed amount (November can carry several
+                        // instalments); 6-month (flexible): the minimum and balance.
+                        body: reminderBody(student.firstName, currentMonthDisplay, due),
                     },
                     webpush: {
                         fcmOptions: { link: "/pages/applications.html" }
@@ -220,7 +219,7 @@ exports.sendMonthlyPaymentReminders = onSchedule(
                 });
 
                 sent++;
-                console.log(`Notified ${student.firstName} (${doc.id}) — ${result.successCount} sent, ${result.failureCount} failed`);
+                console.log(`Notified ${doc.id} — ${result.successCount} sent, ${result.failureCount} failed`);
             } catch (err) {
                 console.error(`Reminder failed for doc ${doc.id}:`, err.message);
             }

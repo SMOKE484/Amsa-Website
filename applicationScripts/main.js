@@ -8,8 +8,8 @@ import { initializeSignaturePads, clearSignature, clearLearnerSignature, clearPa
 import { handleFileUpload, handleFileDrop } from './storage.js';
 import { checkApplicationStatus, handlePaymentReturn, loadDashboardData, setupApplicationListener,preSaveApplication } from './database.js';
 import { showToast, debounce, setupAutoSave, withErrorHandling } from './utilities.js';
-import { showPaystackPaymentModal, initiateTuitionPayment, generateMonthlyPayments, initializePaymentPlanSelection, checkAndHidePaymentPlan, calculateSubjectFees, calculateMonthlyAmount, PLAN_UNAVAILABLE_MESSAGE } from './payments.js';
-import { upfrontSavingCents, formatRands, scheduleFor, describeSchedule } from './feeRules.js';
+import { showPaystackPaymentModal, initiateTuitionPayment, startPlanFromCard, monthAmountCents, generateMonthlyPayments, initializePaymentPlanSelection, checkAndHidePaymentPlan, calculateSubjectFees, calculateMonthlyAmount, PLAN_UNAVAILABLE_MESSAGE } from './payments.js';
+import { upfrontSavingCents, formatRands, scheduleFor, describeSchedule, FLEXIBLE_MINIMUM_CENTS, suggestedFirstMonthCents } from './feeRules.js';
 
 // Application state management
 const appState = {
@@ -415,15 +415,10 @@ function initializeTuitionPayments() {
                          return;
                     }
 
-                    await savePaymentPlan(applicationData.id, paymentPlan);
-                    applicationData.paymentPlan = paymentPlan;
-                    
-                    if (!applicationData.paymentStartDate) {
-                        applicationData.paymentStartDate = new Date().toISOString();
-                    }
-
-                    const opened = await initiateTuitionPayment(applicationData, paymentPlan, null);
-                    if (!opened) updateButtonState(payButton, false);
+                    // Saves the plan; charges straight away except for the
+                    // flexible 6-month plan, which asks for each month's amount.
+                    const opened = await startPlanFromCard(applicationData, paymentPlan);
+                    if (opened !== true) updateButtonState(payButton, false);
 
                 } else {
                     showToast('Application data not found', 'error');
@@ -472,7 +467,7 @@ function initializeMonthlyPayments() {
                          return;
                     }
 
-                    const opened = await initiateTuitionPayment(applicationData, paymentPlan, month);
+                    const opened = await initiateTuitionPayment(applicationData, paymentPlan, month, monthAmountCents(month));
                     if (!opened) {
                         updateButtonState(payButton, false);
                         payButton.disabled = false;
@@ -576,11 +571,13 @@ async function showPaymentPlanConfirmationModal(applicationData, paymentPlan) {
             const months = paymentPlan === 'sixMonths' ? 6 : 10;
             planDetails = `
                 <div class="fee-breakdown">
-                    <p><strong>${months}-Month Installment Plan:</strong></p>
+                    <p><strong>${paymentPlan === 'sixMonths' ? '6-Month Flexible Plan' : `${months}-Month Installment Plan`}:</strong></p>
                     <p>Subjects: ${subjectCount}</p>
-                    <p>Monthly Payment: <strong>R${monthlyCalculation.monthlyDisplayAmount}</strong></p>
+                    <p>${paymentPlan === 'sixMonths'
+                        ? `Each month: any amount from <strong>${formatRands(FLEXIBLE_MINIMUM_CENTS)}</strong> (suggested ${formatRands(suggestedFirstMonthCents(applicationData) || monthlyCalculation.monthlyAmount)})`
+                        : `Monthly Payment: <strong>R${monthlyCalculation.monthlyDisplayAmount}</strong>`}</p>
                     <p>Total Amount: <strong>R${monthlyCalculation.totalDisplayAmount}</strong></p>
-                    <p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan)) || PLAN_UNAVAILABLE_MESSAGE}</p>
+                    <p>Payments: ${describeSchedule(scheduleFor(applicationData, paymentPlan), paymentPlan) || PLAN_UNAVAILABLE_MESSAGE}</p>
                 </div>
             `;
         }
