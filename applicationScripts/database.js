@@ -8,6 +8,8 @@ import { calculateSubjectFees, generateMonthlyPayments, checkAndHidePaymentPlan 
 // Import UI functions, assuming updateDashboardUI is now in ui.js
 import { showSection, updateDashboardUI } from './ui.js';
 import { registrationBreakdownCents, formatRands, ENROLMENT_YEAR } from './feeRules.js';
+import { canReEnrol, isReEnrolmentInProgress } from './enrolmentRules.js';
+import { showReEnrolmentCard, openReEnrolmentForm } from './reEnrolment.js';
 // Import the permission request function from main.js
 import { requestNotificationPermissionAndSaveToken } from './main.js';
 
@@ -48,10 +50,13 @@ export async function preSaveApplication(formData) {
         }
 
         // 2. Prepare Data (Keep status as 'initiated' so it's not visible as 'submitted' yet)
+        // A document URL is written only when a new file was uploaded, so a
+        // re-enrolling learner's ID document on file isn't blanked (merge
+        // keeps the stored one).
         const applicationData = {
             ...formData,
-            reportCardUrl: reportCardUrl || '',
-            idDocumentUrl: idDocumentUrl || '',
+            ...(reportCardUrl ? { reportCardUrl } : {}),
+            ...(idDocumentUrl ? { idDocumentUrl } : {}),
             userId: user.uid,
             status: 'initiated',         // Means "Started but not paid"
             paymentStatus: 'pending',    // Means "Not paid yet"
@@ -74,7 +79,15 @@ export async function preSaveApplication(formData) {
         );
 
         console.log('Application pre-saved successfully.');
-        return applicationData; 
+
+        // Return the whole stored record, not just what this save wrote: the
+        // fee modal needs server-owned fields such as previousEnrolmentYear
+        // (a returning learner pays R150, not R250).
+        const storedSnap = await window.firebaseGetDoc(appRef);
+        if (storedSnap && storedSnap.exists()) {
+            return { ...storedSnap.data(), ...applicationData, id: user.uid };
+        }
+        return applicationData;
 
     }, 'Error pre-saving application');
 }
@@ -264,6 +277,23 @@ export async function checkApplicationStatus(user) {
             const data = docSnap.data();
             data.id = user.uid; // Ensure ID is attached
 
+            // CASE 0a: a paid record from an earlier year -> offer re-enrolment.
+            if (canReEnrol(data)) {
+                console.log('Found an earlier year record. Showing Re-enrol card.');
+                if (elements.dashboardSection) elements.dashboardSection.style.display = 'none';
+                showReEnrolmentCard(data, user.uid);
+                return data;
+            }
+
+            // CASE 0b: re-enrolled, but the form isn't finished (e.g. a refresh
+            // mid-form) -> reopen it prefilled; the learner must re-sign
+            // before the pay card is offered.
+            if (isReEnrolmentInProgress(data)) {
+                console.log('Re-enrolment in progress. Reopening the prefilled form.');
+                openReEnrolmentForm(data);
+                return data;
+            }
+
             // CASE 1: Application started but NOT paid (Initiated)
             if (data.status === 'initiated' || data.paymentStatus === 'pending') {
                 console.log('Found unpaid application. Showing Resume Payment screen.');
@@ -287,7 +317,9 @@ export async function checkApplicationStatus(user) {
                         <div class="existing-app-icon" style="color: #f39c12;"><i class="fas fa-wallet"></i></div>
                         <h3>Application Saved</h3>
                         <p>We found your application, but the registration fee has not been paid yet.</p>
-                        <p>${formatRands(fee.registration)} registration + ${formatRands(fee.studentCard)} for your AMSA app student card = <strong>${formatRands(fee.total)}</strong></p>
+                        <p>${fee.type === 'returning'
+                            ? `${formatRands(fee.total)} registration for returning learners (you already have your AMSA app student card)`
+                            : `${formatRands(fee.registration)} registration + ${formatRands(fee.studentCard)} for your AMSA app student card = <strong>${formatRands(fee.total)}</strong>`}</p>
                         <p><strong>Ref:</strong> ${data.id.substring(0, 8)}...</p>
                         <div style="margin-top: 20px;">
                             <button id="resumePaymentBtn" class="btn btn-primary">

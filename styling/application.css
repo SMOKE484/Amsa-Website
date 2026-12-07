@@ -3105,3 +3105,24 @@ textarea:focus-visible {
 /* ===================================
    END OF STYLESHEET
    =================================== */
+/* Re-enrolment (returning learners): the welcome notice above the form, the
+   error under the "Re-enrol" button, and room for the fixed header when the
+   form is scrolled into view. */
+#applicationSection {
+    scroll-margin-top: 140px;
+}
+
+.re-enrol-notice {
+    margin: 0 0 20px;
+    padding: 14px 16px;
+    border-left: 4px solid var(--teal);
+    border-radius: var(--radius-sm);
+    background: var(--gray-100);
+    line-height: 1.5;
+}
+
+.existing-app-card .field-error {
+    margin-top: 12px;
+    color: var(--danger);
+    font-weight: var(--font-weight-semibold);
+}

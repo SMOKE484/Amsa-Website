@@ -113,7 +113,9 @@ export async function initiatePaystackPayment(applicationData, paymentType = 'ap
                     {
                         display_name: "Fee Breakdown",
                         variable_name: "fee_breakdown",
-                        value: `Registration ${formatRands(fee.registration)} + Student card (AMSA app) ${formatRands(fee.studentCard)}`
+                        value: fee.type === 'returning'
+                            ? `Returning learner registration ${formatRands(fee.registration)} (has a student card)`
+                            : `Registration ${formatRands(fee.registration)} + Student card (AMSA app) ${formatRands(fee.studentCard)}`
                     },
                     {
                         display_name: "First Name",
@@ -648,9 +650,14 @@ function fillRegistrationFeeBreakdown(applicationData, confirmBtn) {
         const el = document.getElementById(id);
         if (el) el.textContent = text;
     };
+    setText('appFeeRegistrationLabel', fee.type === 'returning'
+        ? 'Registration fee (returning learner)' : 'Registration fee (new learner)');
     setText('appFeeRegistrationAmount', formatRands(fee.registration));
     setText('appFeeStudentCardAmount', formatRands(fee.studentCard));
     setText('appFeeTotalAmount', formatRands(fee.total));
+    // Returning learners already have their AMSA app student card.
+    const cardRow = document.getElementById('appFeeStudentCardRow');
+    if (cardRow) cardRow.hidden = fee.studentCard === 0;
     confirmBtn.innerHTML = `<i class="fas fa-lock"></i> Pay ${formatRands(fee.total)}`;
 }
 

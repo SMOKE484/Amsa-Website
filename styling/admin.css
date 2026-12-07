@@ -2650,3 +2650,31 @@ body.density-compact .detail-card {
 .form-full {
     grid-column: 1 / -1;
 }
+
+/* Previous years (re-enrolled learners) */
+#detailHistory summary {
+    cursor: pointer;
+    padding: 4px 0;
+}
+
+.history-record h4 {
+    margin: 16px 0 8px;
+}
+
+.history-record dl {
+    display: grid;
+    grid-template-columns: minmax(120px, max-content) 1fr;
+    gap: 6px 16px;
+    margin: 0;
+}
+
+.history-record dt {
+    color: var(--gray-600);
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.history-record dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+}

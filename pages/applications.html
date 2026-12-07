@@ -53,6 +53,8 @@
         <div class="container">
             <div class="form-container">
                 <h2 class="form-title">Student Application Form</h2>
+                <!-- Shown to a learner re-enrolling from an earlier year (applicationScripts/reEnrolment.js). -->
+                <div id="reEnrolNotice" class="re-enrol-notice" role="status" hidden></div>
                 <form id="applicationForm" novalidate>
                     <div class="form-grid">
                         <div class="form-group">
@@ -649,9 +651,12 @@
                 <p class="payment-description">The registration fee is compulsory and must be paid to submit your application.</p>
 
                 <div class="fee-breakdown">
-                    <p><span>Registration fee (new learner)</span> <strong id="appFeeRegistrationAmount">-</strong></p>
-                    <p><span>Student card</span> <strong id="appFeeStudentCardAmount">-</strong></p>
-                    <small style="display:block; margin: -4px 0 8px;">New learners get an AMSA student card for the academy app, so R50 is added to the registration fee.</small>
+                    <p><span id="appFeeRegistrationLabel">Registration fee (new learner)</span> <strong id="appFeeRegistrationAmount">-</strong></p>
+                    <!-- Hidden for returning learners: they already have a student card. -->
+                    <div id="appFeeStudentCardRow">
+                        <p><span>Student card</span> <strong id="appFeeStudentCardAmount">-</strong></p>
+                        <small style="display:block; margin: -4px 0 8px;">New learners get an AMSA student card for the academy app, so R50 is added to the registration fee.</small>
+                    </div>
                     <p class="payment-amount"><strong>Total</strong> <strong id="appFeeTotalAmount">-</strong></p>
                 </div>
 

@@ -304,7 +304,7 @@
 
                         <div class="application-detail-content">
                             <div class="detail-card">
-                                <h3>Personal Information</h3>
+                                <h3>Personal Information <span id="detailReturningBadge" class="status-badge status-approved" hidden>Returning learner</span></h3>
                                 <div class="detail-grid">
                                     <div class="detail-item">
                                         <label>Full Name</label>
@@ -331,6 +331,15 @@
                                         <p id="detailGender">-</p>
                                     </div>
                                 </div>
+                            </div>
+
+                            <!-- Shown for a learner who re-enrolled: earlier years archived by
+                                 startReEnrolment (applications/{uid}/history), loaded when opened. -->
+                            <div class="detail-card" id="detailHistoryCard" hidden>
+                                <details id="detailHistory">
+                                    <summary><strong>Previous years</strong> (archived when the learner re-enrolled)</summary>
+                                    <div id="detailHistoryBody"></div>
+                                </details>
                             </div>
 
                             <div class="detail-card">
@@ -770,7 +779,11 @@
          DOMContentLoaded, so admin.js can read window.amsaFeeRules. -->
     <script type="module">
         import * as feeRules from "../applicationScripts/feeRules.js";
+        import * as enrolmentRules from "../applicationScripts/enrolmentRules.js";
+        import { mountHistoryPanel } from "../applicationScripts/historyPanel.js";
         window.amsaFeeRules = feeRules;
+        window.amsaEnrolmentRules = enrolmentRules;
+        window.amsaHistoryPanel = { mountHistoryPanel };
     </script>
     <script type="module">
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";

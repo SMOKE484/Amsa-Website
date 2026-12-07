@@ -128,15 +128,23 @@ function monthlyInstalmentCents(subjectCount, paymentPlan) {
     return Math.ceil(subjectTotalCents(subjectCount, paymentPlan) / PLAN_MONTHS[paymentPlan]);
 }
 
-// What the application (registration) fee costs this learner. Every learner
-// is new for now; returning learners (R150, no card) come with re-enrolment.
-function registrationBreakdownCents() {
+// What the application (registration) fee costs this learner. A returning
+// learner -- one startReEnrolment gave a whole-number previousEnrolmentYear
+// (server-owned, see enrolmentRules.js; a real year, so 0 or "2026" don't count) -- pays R150 and no student card
+// (they already have one); everyone else pays R200 + the R50 card.
+// Twin of registrationBreakdownCents in applicationScripts/feeRules.js.
+function registrationBreakdownCents(application) {
+    const previous = application && application.previousEnrolmentYear;
+    if (Number.isInteger(previous) && previous >= 2000) {
+        const registration = FEES_CENTS.registration.returning;
+        return { type: "returning", registration, studentCard: 0, total: registration };
+    }
     const { new: registration, studentCard } = FEES_CENTS.registration;
     return { type: "new", registration, studentCard, total: registration + studentCard };
 }
 
-function registrationDueCents() {
-    return registrationBreakdownCents().total;
+function registrationDueCents(application) {
+    return registrationBreakdownCents(application).total;
 }
 
 function subjectCountOf(application) {
@@ -400,6 +408,8 @@ module.exports = {
     subjectTotalCents,
     monthlyInstalmentCents,
     registrationDueCents,
+    registrationBreakdownCents,
+    TIME_ZONE,
     planPaymentUpdate,
     scheduledMonthDue,
     reminderBody,

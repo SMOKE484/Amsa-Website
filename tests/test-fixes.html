@@ -26,9 +26,47 @@
     <h1>AMSA Bug Fix Tests</h1>
     <p class="subtitle">Verifies the 6 HIGH-priority bug fixes. Open via Live Server or <code>firebase serve</code>.</p>
 
+    <!-- Stubs whose visibility tests check (UI test rule 1: assert what the
+         user can see with isShown(), not style values). They sit off-screen,
+         NOT in a display:none wrapper, so checkVisibility() reflects whether
+         the app showed or hid them. -->
+    <div style="position:absolute; left:-10000px; top:0; width:800px">
+        <div id="applicationSection" style="display:none">
+            <div id="reEnrolNotice" role="status" hidden></div>
+            <form id="applicationForm">
+                <label for="firstName">First Name *</label><input id="firstName">
+                <label for="lastName">Last Name *</label><input id="lastName">
+                <label for="grade">Grade *</label>
+                <select id="grade"><option value="">Select</option><option value="8">8</option><option value="9">9</option>
+                    <option value="10">10</option><option value="11">11</option><option value="12">12</option></select>
+                <label for="school">Current School *</label><input id="school">
+                <label for="gender">Gender *</label>
+                <select id="gender"><option value="">Select</option><option value="female">Female</option><option value="male">Male</option></select>
+                <label for="parentName">Parent/Guardian Full Name *</label><input id="parentName">
+                <label for="parentRelationship">Relationship *</label><input id="parentRelationship">
+                <label for="parentEmail">Parent Email *</label><input id="parentEmail">
+                <label for="alternateContact">Alternate Contact</label><input id="alternateContact">
+                <div id="subjectsContainer"></div>
+                <input type="file" id="reportCard"><span id="reportCardName"></span>
+                <input type="file" id="idDocument"><span id="idDocumentName"></span>
+            </form>
+        </div>
+        <div id="existingApplication" style="display:none"><div class="existing-app-card"></div></div>
+        <div id="paystackPaymentModal" style="display:none">
+            <span class="close"></span>
+            <p><span id="appFeeRegistrationLabel">Registration fee (new learner)</span> <span id="appFeeRegistrationAmount"></span></p>
+            <div id="appFeeStudentCardRow">
+                <p>Student card <span id="appFeeStudentCardAmount"></span></p>
+            </div>
+            <span id="appFeeTotalAmount"></span>
+            <button id="confirmPaystackPayment"></button>
+            <button id="cancelPaystackPayment"></button>
+        </div>
+        <details id="historyPanelStub"><summary>Previous years</summary><div id="historyPanelBody"></div></details>
+    </div>
+
     <!-- Minimal DOM stubs for the dashboard (ui.js / payments.js imports) -->
     <div id="dashboardSection" style="display:none"></div>
-    <div id="applicationSection" style="display:none"></div>
     <div id="applicationStatus" style="display:none"></div>
     <div id="paymentsTab" style="display:none"></div>
     <div class="dashboard-name" style="display:none"></div>
@@ -48,15 +86,6 @@
     <!-- Fee display stubs (2027 fees): the application-fee modal, the
          "resume payment" card and the dashboard's plan cards. -->
     <div style="display:none">
-        <div id="paystackPaymentModal">
-            <span class="close"></span>
-            <span id="appFeeRegistrationAmount"></span>
-            <span id="appFeeStudentCardAmount"></span>
-            <span id="appFeeTotalAmount"></span>
-            <button id="confirmPaystackPayment"></button>
-            <button id="cancelPaystackPayment"></button>
-        </div>
-        <div id="existingApplication"><div class="existing-app-card"></div></div>
         <div id="appFeeAmountDisplay"></div>
         <div id="subjectFeeAmountDisplay"></div>
         <div id="upfrontAmount"></div>
@@ -1905,6 +1934,438 @@
                     if (originalLegacy === null) localStorage.removeItem(LEGACY_STORAGE_KEY);
                     else localStorage.setItem(LEGACY_STORAGE_KEY, originalLegacy);
                 }
+            }
+        );
+
+        // ─── FEES-2027 phase 4: re-enrolment of returning learners ──────────────
+        // UI test rules: find things the way a user does (button by its visible
+        // text, field by its label) and assert what is visible, not styles.
+        const isShown = (el) => Boolean(el) && el.isConnected && el.checkVisibility();
+        const byLabel = (text) => {
+            const label = Array.from(document.querySelectorAll('label'))
+                .find(l => l.textContent.trim().toLowerCase().startsWith(text.toLowerCase()));
+            return label ? document.getElementById(label.htmlFor) : null;
+        };
+        const buttonNamed = (pattern, root = document) =>
+            Array.from(root.querySelectorAll('button')).find(b => pattern.test(b.textContent.trim()));
+        const alertIn = (root) => Array.from(root.querySelectorAll('[role="alert"]')).find(isShown);
+        const flush = () => new Promise(r => setTimeout(r, 0));
+
+        // A paid, approved 2026 learner (no enrolmentYear = legacy record).
+        const legacyLearner = (overrides = {}) => ({
+            firstName: 'Thandi', lastName: 'Mokoena', grade: '10', school: 'Some High School', gender: 'female',
+            parentName: 'Parent Name', parentRelationship: 'Mother', parentEmail: 'parent@example.com',
+            selectedSubjects: ['Mathematics', 'Physical Sciences'], idDocumentUrl: 'https://x/id.pdf',
+            status: 'approved', paymentStatus: 'fully_paid', submittedAt: '2026-01-10T08:00:00.000Z',
+            ...overrides,
+        });
+        // What startReEnrolment leaves behind for that learner.
+        const reEnrolled = (overrides = {}) => ({
+            firstName: 'Thandi', lastName: 'Mokoena', grade: '10', school: 'Some High School', gender: 'female',
+            parentName: 'Parent Name', parentRelationship: 'Mother', parentEmail: 'parent@example.com',
+            selectedSubjects: ['Mathematics', 'Physical Sciences'], idDocumentUrl: 'https://x/id.pdf',
+            status: 'application_pending', paymentStatus: 'pending', enrolmentYear: 2027,
+            previousEnrolmentYear: 2026, reEnrolledAt: '2026-12-08T08:00:00.000Z',
+            ...overrides,
+        });
+
+        // Runs fn with getDoc returning `doc`, recording every client write and callable call.
+        async function withStudentMocks(doc, callableImpl, fn) {
+            const saved = {
+                getDoc: window.firebaseGetDoc, setDoc: window.firebaseSetDoc, updateDoc: window.firebaseUpdateDoc,
+                callable: window.firebaseCallable, user: window.firebaseAuth.currentUser,
+            };
+            const writes = [];
+            const calls = [];
+            const state = { doc };
+            window.firebaseAuth.currentUser = { uid: 'student1', email: 'learner@example.com' };
+            window.firebaseGetDoc = async () => ({ exists: () => Boolean(state.doc), data: () => ({ ...state.doc }) });
+            window.firebaseSetDoc = async (_ref, data, opts) => { writes.push({ data, opts }); };
+            window.firebaseUpdateDoc = async (_ref, data) => { writes.push({ data }); };
+            window.firebaseCallable = (_fns, name) => async (payload) => {
+                calls.push({ name, payload });
+                return callableImpl(name, payload, state);
+            };
+            try {
+                await fn({ writes, calls, state });
+            } finally {
+                window.firebaseGetDoc = saved.getDoc;
+                window.firebaseSetDoc = saved.setDoc;
+                window.firebaseUpdateDoc = saved.updateDoc;
+                window.firebaseCallable = saved.callable;
+                window.firebaseAuth.currentUser = saved.user;
+            }
+        }
+
+        await test(
+            'Re-enrolment — a paid 2026 learner sees "Re-enrol for 2027" with the R150 fee, and nothing is written',
+            'live execution',
+            async () => {
+                const { checkApplicationStatus } = await import('../applicationScripts/database.js');
+                await withStudentMocks(legacyLearner(), () => ({ data: { success: true } }), async ({ writes, calls }) => {
+                    await checkApplicationStatus({ uid: 'student1' });
+                    const card = document.getElementById('existingApplication');
+                    assert(isShown(card), 'The re-enrol card is not visible');
+                    assert(/Re-enrol for 2027/.test(card.querySelector('h3')?.textContent || ''), `Heading: "${card.querySelector('h3')?.textContent}"`);
+                    const btn = buttonNamed(/Re-enrol for 2027/i, card);
+                    assert(btn && !btn.disabled, 'No enabled "Re-enrol for 2027" button');
+                    assert(card.textContent.includes('R150.00'), `The card should name the R150 fee: "${card.textContent.trim()}"`);
+                    assert(!buttonNamed(/Pay .*Registration Fee/i, card), 'A legacy learner should not get the pay-now button');
+                    assert(!isShown(document.getElementById('applicationSection')), 'The form should not open before they choose to re-enrol');
+                    assert(writes.length === 0 && calls.length === 0, `Showing the card wrote ${writes.length} docs / called ${calls.length} functions`);
+                });
+            }
+        );
+
+        await test(
+            'Re-enrolment — a rejected 2026 applicant may re-enrol but is told R250 (R200 + R50 student card)',
+            'live execution',
+            async () => {
+                const { checkApplicationStatus } = await import('../applicationScripts/database.js');
+                await withStudentMocks(legacyLearner({ status: 'rejected', paymentStatus: 'application_paid' }), () => ({ data: {} }), async () => {
+                    await checkApplicationStatus({ uid: 'student1' });
+                    const card = document.getElementById('existingApplication');
+                    assert(buttonNamed(/Re-enrol for 2027/i, card), 'No re-enrol button');
+                    assert(card.textContent.includes('R250.00') && /student card/i.test(card.textContent),
+                        `Expected R250 with the student card: "${card.textContent.trim()}"`);
+                });
+            }
+        );
+
+        await test(
+            'Re-enrolment — an unpaid 2026 draft is not offered re-enrolment: it resumes as a new R250 application',
+            'live execution',
+            async () => {
+                const { checkApplicationStatus } = await import('../applicationScripts/database.js');
+                await withStudentMocks(legacyLearner({ status: 'initiated', paymentStatus: 'pending' }), () => ({ data: {} }), async () => {
+                    await checkApplicationStatus({ uid: 'student1' });
+                    const card = document.getElementById('existingApplication');
+                    assert(!buttonNamed(/Re-enrol/i, card), 'An unpaid draft should not see Re-enrol');
+                    const pay = buttonNamed(/Pay .*Registration Fee/i, card);
+                    assert(pay && pay.textContent.includes('R250.00'), `Pay button: "${pay && pay.textContent.trim()}"`);
+                });
+            }
+        );
+
+        await test(
+            'Re-enrolment — pressing Re-enrol calls startReEnrolment once (no personal data sent), shows progress, then opens the prefilled form',
+            'live execution',
+            async () => {
+                const { checkApplicationStatus } = await import('../applicationScripts/database.js');
+                let release;
+                const gate = new Promise(r => { release = r; });
+                await withStudentMocks(legacyLearner(), async (name, payload, state) => {
+                    await gate;
+                    state.doc = reEnrolled();
+                    return { data: { success: true, changed: true, returning: true } };
+                }, async ({ calls, writes }) => {
+                    await checkApplicationStatus({ uid: 'student1' });
+                    const card = document.getElementById('existingApplication');
+                    const btn = buttonNamed(/Re-enrol for 2027/i, card);
+                    btn.click();
+                    btn.click(); // double tap
+                    await flush();
+                    assert(btn.disabled, 'The button should be disabled while re-enrolling');
+                    assert(/Re-enrolling/i.test(btn.textContent), `Button while waiting: "${btn.textContent.trim()}"`);
+                    release();
+                    for (let i = 0; i < 20 && !isShown(document.getElementById('applicationSection')); i++) await flush();
+
+                    assert(calls.length === 1, `startReEnrolment called ${calls.length} times`);
+                    assert(calls[0].name === 'startReEnrolment', `Called ${calls[0].name}`);
+                    assert(JSON.stringify(calls[0].payload || {}) === '{}', `Sent ${JSON.stringify(calls[0].payload)} — the server reads the record itself`);
+                    assert(writes.length === 0, 'The browser must not write the reset itself');
+
+                    assert(isShown(document.getElementById('applicationSection')), 'The application form did not open');
+                    assert(!isShown(card), 'The re-enrol card should be gone');
+                    assert(byLabel('First Name').value === 'Thandi', `First name: "${byLabel('First Name').value}"`);
+                    assert(byLabel('Current School').value === 'Some High School', 'School not prefilled');
+                    assert(byLabel('Parent/Guardian Full Name').value === 'Parent Name', 'Parent not prefilled');
+                    assert(byLabel('Grade').value === '10', `Grade: "${byLabel('Grade').value}"`);
+                    const ticked = Array.from(document.querySelectorAll('input[name="subjects"]:checked')).map(c => c.value);
+                    assert(ticked.join() === 'Mathematics,Physical Sciences', `Subjects ticked: ${ticked}`);
+                    const notice = document.getElementById('reEnrolNotice');
+                    assert(isShown(notice) && /grade and subjects/i.test(notice.textContent) && /report card/i.test(notice.textContent),
+                        `Notice: "${notice.textContent.trim()}"`);
+                    assert(/on file/i.test(document.getElementById('idDocumentName').textContent), 'Should say the ID document is on file');
+                });
+            }
+        );
+
+        await test(
+            'Re-enrolment — if the function fails, a plain error shows next to the button and it can be pressed again',
+            'live execution',
+            async () => {
+                const { checkApplicationStatus } = await import('../applicationScripts/database.js');
+                await withStudentMocks(legacyLearner(), async () => {
+                    const err = new Error('INTERNAL'); err.code = 'functions/internal'; throw err;
+                }, async () => {
+                    await checkApplicationStatus({ uid: 'student1' });
+                    const card = document.getElementById('existingApplication');
+                    const btn = buttonNamed(/Re-enrol for 2027/i, card);
+                    btn.click();
+                    for (let i = 0; i < 20 && btn.disabled; i++) await flush();
+                    const alert = alertIn(card);
+                    assert(alert, 'No visible error next to the button');
+                    assert(!/INTERNAL/.test(alert.textContent), `Raw backend error shown: "${alert.textContent}"`);
+                    assert(/try again/i.test(alert.textContent), `Error should say what to do: "${alert.textContent}"`);
+                    assert(!btn.disabled && /Re-enrol for 2027/i.test(btn.textContent), 'The button should be usable again');
+                    assert(!isShown(document.getElementById('applicationSection')), 'The form should not open after a failure');
+                });
+            }
+        );
+
+        await test(
+            'Re-enrolment — a refusal the server explains (failed-precondition) is shown in its own words',
+            'live execution',
+            async () => {
+                const { checkApplicationStatus } = await import('../applicationScripts/database.js');
+                const message = 'Your previous year\'s record is already archived. Please contact AMSA support to finish re-enrolling.';
+                await withStudentMocks(legacyLearner(), async () => {
+                    const err = new Error(message); err.code = 'functions/failed-precondition'; throw err;
+                }, async () => {
+                    await checkApplicationStatus({ uid: 'student1' });
+                    const card = document.getElementById('existingApplication');
+                    buttonNamed(/Re-enrol for 2027/i, card).click();
+                    for (let i = 0; i < 20 && !alertIn(card); i++) await flush();
+                    assert(alertIn(card)?.textContent.includes('contact AMSA support'), `Shown: "${alertIn(card)?.textContent}"`);
+                });
+            }
+        );
+
+        await test(
+            'Re-enrolment — "already re-enrolled" (changed: false, e.g. a retry) also opens the form',
+            'live execution',
+            async () => {
+                const { checkApplicationStatus } = await import('../applicationScripts/database.js');
+                await withStudentMocks(legacyLearner(), async (_n, _p, state) => {
+                    state.doc = reEnrolled();
+                    return { data: { success: true, changed: false } };
+                }, async () => {
+                    await checkApplicationStatus({ uid: 'student1' });
+                    buttonNamed(/Re-enrol for 2027/i, document.getElementById('existingApplication')).click();
+                    for (let i = 0; i < 20 && !isShown(document.getElementById('applicationSection')); i++) await flush();
+                    assert(isShown(document.getElementById('applicationSection')), 'The form did not open');
+                });
+            }
+        );
+
+        await test(
+            'Re-enrolment — a refresh halfway through re-enrolling reopens the prefilled form, not the pay card',
+            'live execution',
+            async () => {
+                const { checkApplicationStatus } = await import('../applicationScripts/database.js');
+                byLabel('First Name').value = '';
+                await withStudentMocks(reEnrolled({ firstName: 'Lerato' }), () => ({ data: {} }), async ({ calls }) => {
+                    await checkApplicationStatus({ uid: 'student1' });
+                    assert(isShown(document.getElementById('applicationSection')), 'The form is not shown');
+                    assert(byLabel('First Name').value === 'Lerato', `First name: "${byLabel('First Name').value}"`);
+                    assert(!buttonNamed(/Pay .*Registration Fee/i, document.getElementById('existingApplication')) ||
+                        !isShown(document.getElementById('existingApplication')), 'The pay card should not be shown');
+                    assert(calls.length === 0, 'Should not call startReEnrolment again');
+                });
+            }
+        );
+
+        await test(
+            'Re-enrolment — the fee modal shows R150 for a returning learner with no student-card line; R200 + R50 for a new one',
+            'live execution',
+            async () => {
+                const { showPaystackPaymentModal } = await import('../applicationScripts/payments.js');
+                const text = (id) => document.getElementById(id).textContent;
+                const open = async (app) => {
+                    const done = showPaystackPaymentModal(app);
+                    const seen = {
+                        label: text('appFeeRegistrationLabel'), registration: text('appFeeRegistrationAmount'),
+                        total: text('appFeeTotalAmount'), pay: text('confirmPaystackPayment'),
+                        cardShown: isShown(document.getElementById('appFeeStudentCardRow')),
+                    };
+                    document.getElementById('cancelPaystackPayment').click();
+                    await done;
+                    return seen;
+                };
+                const back = await open({ ...reEnrolled(), id: 'student1', status: 'initiated' });
+                assert(back.registration === 'R150.00' && back.total === 'R150.00', `Returning: ${back.registration} / ${back.total}`);
+                assert(back.pay.includes('R150.00'), `Pay button: "${back.pay}"`);
+                assert(/returning/i.test(back.label), `Label: "${back.label}"`);
+                assert(!back.cardShown, 'A returning learner should not see a student-card charge');
+                const fresh = await open({ id: 'student2', status: 'initiated', paymentStatus: 'pending', selectedSubjects: ['A'] });
+                assert(fresh.registration === 'R200.00' && fresh.total === 'R250.00', `New: ${fresh.registration} / ${fresh.total}`);
+                assert(/new/i.test(fresh.label), `Label: "${fresh.label}"`);
+                assert(fresh.cardShown, 'A new learner should see the student-card line');
+            }
+        );
+
+        await test(
+            'Re-enrolment — Paystack is asked for R150 for a returning learner, without a student-card line',
+            'live execution',
+            async () => {
+                const { initiatePaystackPayment } = await import('../applicationScripts/payments.js');
+                const app = { ...approvedApp, ...reEnrolled(), id: 'student1', status: 'initiated', email: 'learner@example.com' };
+                await withPaymentMocks(app, { success: true }, async (m) => {
+                    await initiatePaystackPayment(app, 'application');
+                    const cfg = m.getConfig();
+                    assert(cfg && cfg.amount === 15000, `Expected 15000 cents, Paystack got ${cfg && cfg.amount}`);
+                    const fields = JSON.stringify(cfg.metadata.custom_fields);
+                    assert(/returning/i.test(fields) && !/Student card \(AMSA app\) R/.test(fields), `Breakdown: ${fields}`);
+                    cfg.onClose();
+                });
+            }
+        );
+
+        await test(
+            'Re-enrolment — "resume payment" for a returning learner asks for R150',
+            'live execution',
+            async () => {
+                const { checkApplicationStatus } = await import('../applicationScripts/database.js');
+                await withStudentMocks(reEnrolled({ status: 'initiated' }), () => ({ data: {} }), async () => {
+                    await checkApplicationStatus({ uid: 'student1' });
+                    const pay = buttonNamed(/Pay .*Registration Fee/i, document.getElementById('existingApplication'));
+                    assert(pay && pay.textContent.includes('R150.00'), `Pay button: "${pay && pay.textContent.trim()}"`);
+                });
+            }
+        );
+
+        await test(
+            'Re-enrolment — preSaveApplication keeps the ID document on file, writes no server-owned field, and returns the stored record (so the fee is R150)',
+            'live execution',
+            async () => {
+                const { preSaveApplication } = await import('../applicationScripts/database.js');
+                await withStudentMocks(reEnrolled(), () => ({ data: {} }), async ({ writes }) => {
+                    const saved = await preSaveApplication({ firstName: 'Thandi', selectedSubjects: ['Mathematics'], id: 'student1' });
+                    assert(writes.length === 1, `Expected one write, got ${writes.length}`);
+                    const data = writes[0].data;
+                    assert(writes[0].opts && writes[0].opts.merge === true, 'Must merge, not overwrite');
+                    assert(!('idDocumentUrl' in data), 'With no new ID file the stored ID document must not be blanked');
+                    assert(!('reportCardUrl' in data), 'With no new report card nothing should be written for it');
+                    for (const key of ['previousEnrolmentYear', 'reEnrolledAt', 'registrationFee', 'payments', 'overdueMonths']) {
+                        assert(!(key in data), `The browser wrote server-owned ${key}`);
+                    }
+                    assert(saved.previousEnrolmentYear === 2026, 'preSave should return the stored record, which knows they are returning');
+                    assert(saved.id === 'student1', 'The returned record needs its id for Paystack');
+                });
+            }
+        );
+
+        await test(
+            'Re-enrolment — the form needs a new report card but accepts the ID document on file; a new learner still needs both',
+            'live execution',
+            async () => {
+                const { validateApplicationForm } = await import('../applicationScripts/form.js');
+                const base = { firstName: 'T', lastName: 'M', school: 'S', email: 'a@b.co', phone: '0821234567',
+                    parentEmail: 'p@b.co', parentPhone: '0831234567', grade: '10', gender: 'female',
+                    parentName: 'P', parentRelationship: 'Mother', selectedSubjects: ['Mathematics'] };
+                const report = new File(['%PDF'], 'r.pdf', { type: 'application/pdf' });
+                const errs = (d) => validateApplicationForm(d) || [];
+                assert(!errs({ ...base, reportCardFile: report, idDocumentOnFile: true }).some(e => /ID/i.test(e)),
+                    `On-file ID rejected: ${errs({ ...base, reportCardFile: report, idDocumentOnFile: true })}`);
+                assert(errs({ ...base, idDocumentOnFile: true }).some(e => /report card/i.test(e)), 'A new report card is required');
+                assert(errs({ ...base, reportCardFile: report }).some(e => /ID document/i.test(e)), 'A new learner needs an ID document');
+                const bad = new File(['x'], 'id.exe', { type: 'application/x-msdownload' });
+                assert(errs({ ...base, reportCardFile: report, idDocumentOnFile: true, idDocumentFile: bad }).some(e => /ID document/i.test(e)),
+                    'A new ID file that is invalid is still rejected even with one on file');
+            }
+        );
+
+        await test(
+            'Re-enrolment — admin previous-year panel: loads once on open, shows the record, and has empty and error states with retry',
+            'live execution',
+            async () => {
+                const { mountHistoryPanel } = await import('../applicationScripts/historyPanel.js');
+                // A fresh, closed panel per case; opening it fires the browser's own toggle event.
+                const makePanel = () => {
+                    const details = document.createElement('details');
+                    details.innerHTML = '<summary>Previous years</summary><div></div>';
+                    document.getElementById('historyPanelStub').after(details);
+                    return { details, body: details.querySelector('div') };
+                };
+                const settle = () => new Promise(r => setTimeout(r, 30));
+                const open = async (details) => { details.open = true; await settle(); };
+
+                // Loading, then the record
+                let release, loads = 0;
+                const a = makePanel();
+                mountHistoryPanel(a.details, a.body, () => { loads++; return new Promise(r => { release = r; }); });
+                await settle();
+                assert(loads === 0, 'Should not load until the admin opens it');
+                await open(a.details);
+                assert(/Loading/i.test(a.body.textContent), `While loading: "${a.body.textContent}"`);
+                release([{ id: '2026', status: 'approved', paymentStatus: 'fully_paid', paymentPlan: 'tenMonths', grade: '10',
+                    selectedSubjects: ['Mathematics'], registrationFee: { amount: 200 },
+                    payments: { july_2026: { paid: true, amount: 300 }, august_2026: { paid: false, amount: 300 } } }]);
+                await settle();
+                assert(/2026/.test(a.body.textContent) && /approved/i.test(a.body.textContent), `Record: "${a.body.textContent}"`);
+                assert(a.body.textContent.includes('R300.00'), `Tuition paid should be R300.00: "${a.body.textContent}"`);
+                assert(a.body.textContent.includes('R200.00'), 'Registration fee paid should show');
+                a.details.open = false; await settle(); await open(a.details);
+                assert(loads === 1, `Loaded ${loads} times — should load once`);
+
+                // Empty
+                const b = makePanel();
+                mountHistoryPanel(b.details, b.body, async () => []);
+                await open(b.details);
+                assert(/No earlier years/i.test(b.body.textContent), `Empty: "${b.body.textContent}"`);
+
+                // Error, then retry succeeds
+                const c = makePanel();
+                let attempt = 0;
+                mountHistoryPanel(c.details, c.body, async () => {
+                    attempt++;
+                    if (attempt === 1) throw new Error('permission-denied: Missing or insufficient permissions.');
+                    return [{ id: '2025', status: 'approved' }];
+                });
+                await open(c.details);
+                const alert = alertIn(c.details);
+                assert(alert && /couldn't load/i.test(alert.textContent), `Error state: "${c.body.textContent}"`);
+                assert(!/permission/i.test(c.body.textContent), 'Raw Firebase error shown');
+                buttonNamed(/Retry/i, c.details).click();
+                await settle();
+                assert(attempt === 2 && /2025/.test(c.body.textContent), `After retry: "${c.body.textContent}"`);
+                [a, b, c].forEach(p => p.details.remove());
+            }
+        );
+
+        await test(
+            'Re-enrolment — firestore.rules: history is read-only (owner/admin), re-enrolment fields are server-owned',
+            'source verification (no emulator here)',
+            async () => {
+                const rules = await fetch('../firestore.rules').then(r => r.text());
+                const history = rules.match(/match \/history\/\{year\} \{([^}]*)\}/);
+                assert(history, 'No history subcollection rule inside applications');
+                assert(/allow read: if isOwner\(userId\) \|\| isAdminUser\(\);/.test(history[1]), `History read: ${history[1]}`);
+                assert(/allow write: if false;/.test(history[1]), 'History must never be written by a client');
+                const owned = rules.match(/function serverOwnedApplicationFields\(\) \{([^}]*)\}/)[1];
+                for (const field of ['previousEnrolmentYear', 'reEnrolledAt', 'overdueMonths', 'registrationFee']) {
+                    assert(owned.includes(`'${field}'`), `${field} is not server-owned`);
+                }
+            }
+        );
+
+        await test(
+            'Re-enrolment — startReEnrolment is signed-in only and archives + resets in one transaction',
+            'source verification (Cloud Function wiring; logic is in enrolmentRules.js)',
+            async () => {
+                const src = (await fetch('../functions/index.js').then(r => r.text())).replace(/\r\n/g, '\n');
+                const start = src.indexOf('exports.startReEnrolment');
+                assert(start !== -1, 'No startReEnrolment function');
+                const body = src.slice(start, src.indexOf('\nexports.', start + 10));
+                assert(/if \(!request\.auth\)/.test(body), 'Must require sign-in');
+                assert(/request\.auth\.uid/.test(body) && !/request\.data\.(uid|userId|application)/.test(body), 'Must use the caller\'s own uid only');
+                assert(/runTransaction/.test(body) && /planReEnrolment\(/.test(body), 'Must decide with planReEnrolment inside a transaction');
+                assert(/collection\("history"\)/.test(body) && /transaction\.set\(historyRef/.test(body), 'Must archive to history');
+                assert(/historySnap\.exists/.test(body), 'Must not overwrite an existing archive');
+            }
+        );
+
+        await test(
+            'Re-enrolment — admin shows a "Returning learner" badge and mounts the previous-year panel',
+            'source verification (scripts/admin.js is a closure)',
+            async () => {
+                const src = await fetch('../scripts/admin.js').then(r => r.text());
+                assert(/isReturningLearner\(/.test(src) && /Returning learner/.test(src), 'No returning-learner badge');
+                assert(/mountHistoryPanel/.test(src) && /'history'/.test(src), 'History panel not wired to applications/{id}/history');
+                const page = await fetch('../pages/admin.html').then(r => r.text());
+                assert(page.includes('applicationScripts/historyPanel.js') && page.includes('applicationScripts/enrolmentRules.js'),
+                    'admin.html does not load the history panel / enrolment rules');
             }
         );
 

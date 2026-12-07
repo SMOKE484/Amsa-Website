@@ -17,6 +17,9 @@ document.addEventListener('DOMContentLoaded', () => {
     // Prices come from applicationScripts/feeRules.js (loaded by admin.html as
     // window.amsaFeeRules), the same table the student portal uses.
     const feeRules = window.amsaFeeRules;
+    // Re-enrolment helpers and the previous-year panel (admin.html loads them).
+    const enrolmentRules = window.amsaEnrolmentRules;
+    const historyPanel = window.amsaHistoryPanel;
     if (!feeRules) console.error('[admin] feeRules.js did not load; fee amounts will show as R0.00');
 
     // Subject lists for each grade
@@ -862,6 +865,13 @@ document.addEventListener('DOMContentLoaded', () => {
             
             const tdName = document.createElement('td');
             tdName.textContent = `${app.firstName || ''} ${app.lastName || ''}`;
+            if (enrolmentRules && enrolmentRules.isReturningLearner(app)) {
+                const badge = document.createElement('span');
+                badge.className = 'status-badge status-approved';
+                badge.textContent = 'Returning learner';
+                badge.style.marginLeft = '6px';
+                tdName.appendChild(badge);
+            }
             row.appendChild(tdName);
             
             const tdGrade = document.createElement('td');
@@ -987,6 +997,9 @@ document.addEventListener('DOMContentLoaded', () => {
             paymentStatus: freshData.paymentStatus,
             paymentPlan: freshData.paymentPlan,
             paymentStartDate: freshData.paymentStartDate,
+            enrolmentYear: freshData.enrolmentYear,
+            previousEnrolmentYear: freshData.previousEnrolmentYear,
+            reEnrolledAt: freshData.reEnrolledAt,
             payments: extractPayments(freshData),
             submittedAt: safeConvertToDate(freshData.submittedAt),
             statusUpdates: freshData.statusUpdates ? freshData.statusUpdates.map(update => ({
@@ -1004,6 +1017,36 @@ document.addEventListener('DOMContentLoaded', () => {
         return app;
     }
 
+    // "Returning learner" badge + the collapsible previous-year record. The
+    // panel is rebuilt only when a different application is opened (live
+    // updates re-render the details but must not reload the history).
+    let historyPanelFor = null;
+    function renderReEnrolmentInfo(app) {
+        const badge = document.getElementById('detailReturningBadge');
+        if (badge) badge.hidden = !(enrolmentRules && enrolmentRules.isReturningLearner(app));
+
+        const card = document.getElementById('detailHistoryCard');
+        if (!card) return;
+        const reEnrolled = Boolean(app.reEnrolledAt) || (enrolmentRules && enrolmentRules.isReturningLearner(app));
+        card.hidden = !reEnrolled;
+        if (!reEnrolled || historyPanelFor === app.id || !historyPanel) return;
+        historyPanelFor = app.id;
+
+        const oldDetails = document.getElementById('detailHistory');
+        const details = oldDetails.cloneNode(false); // fresh element: drops the previous learner's listener
+        details.open = false;
+        details.innerHTML = oldDetails.innerHTML;
+        oldDetails.replaceWith(details);
+        const body = details.querySelector('#detailHistoryBody');
+        body.replaceChildren();
+        const appId = app.id;
+        historyPanel.mountHistoryPanel(details, body, async () => {
+            const { collection, getDocs, db } = window.firebase;
+            const snap = await getDocs(collection(db, 'applications', appId, 'history'));
+            return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        });
+    }
+
     function renderApplicationDetails() {
         console.log("Entering renderApplicationDetails, currentApplication.payments is:", currentApplication ? currentApplication.payments : 'currentApplication is null/undefined');
 
@@ -1019,6 +1062,7 @@ document.addEventListener('DOMContentLoaded', () => {
         document.getElementById('detailGrade').textContent = currentApplication.grade ? `Grade ${currentApplication.grade}` : 'N/A';
         document.getElementById('detailSchool').textContent = currentApplication.school || 'N/A';
         document.getElementById('detailGender').textContent = currentApplication.gender || 'N/A';
+        renderReEnrolmentInfo(currentApplication);
 
         // Payment info
         const subjectCount = currentApplication.selectedSubjects ? currentApplication.selectedSubjects.length : 0;

@@ -266,6 +266,37 @@ describe("planPaymentUpdate — application fee", () => {
         assert.equal("status" in r.update, false);
     });
 
+    // Phase 4: returning learners (previousEnrolmentYear, set only by the
+    // startReEnrolment function) pay R150 and no student card.
+    const returning = { ...pending, status: "application_pending", enrolmentYear: 2027, previousEnrolmentYear: 2026 };
+
+    test("a returning learner's R150 is accepted and recorded as returning, without a student card", () => {
+        const r = plan({ application: returning, metadata: { payment_type: "application_fee" }, amount: 15000 });
+        assert.equal(r.ok, true);
+        assert.equal(r.update.paymentStatus, "application_paid");
+        assert.equal(r.update.status, "submitted");
+        assert.deepEqual(r.update.registrationFee, {
+            type: "returning", registration: 150, studentCard: 0, amount: 150, reference: REF, paidAt: NOW,
+        });
+    });
+
+    test("a returning learner one cent short of R150 is rejected", () => {
+        const r = plan({ application: returning, metadata: { payment_type: "application_fee" }, amount: 14999 });
+        assert.equal(r.ok, false);
+        assert.equal(r.reason, "amount_mismatch");
+    });
+
+    test("a new learner paying the returning R150 is rejected (they owe R250)", () => {
+        const r = plan({ application: pending, metadata: { payment_type: "application_fee" }, amount: 15000 });
+        assert.equal(r.ok, false);
+        assert.equal(r.reason, "amount_mismatch");
+    });
+
+    test("registrationDueCents follows previousEnrolmentYear", () => {
+        assert.equal(registrationDueCents(returning), 15000);
+        assert.equal(registrationDueCents({ ...returning, previousEnrolmentYear: "2026" }), 25000);
+    });
+
     test("a second application fee is flagged for support instead of silently accepted", () => {
         const r = plan({ application: { ...pending, paymentStatus: "application_paid", status: "submitted" },
             metadata: { payment_type: "application_fee" }, amount: REG_FEE });

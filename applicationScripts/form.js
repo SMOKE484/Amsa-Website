@@ -1,7 +1,7 @@
 
 import { elements } from './constants.js';
 import { sanitizeInput, validateEmail, validatePhone, validateId, validateDate, validateFile, showToast, withErrorHandling, retryOperation, updateProgressIndicator } from './utilities.js';
-import { showSection } from './ui.js';
+import { showSection, updateSubjects } from './ui.js';
 import { signaturePads } from './signature.js';
 
 // Form state management
@@ -26,7 +26,10 @@ export function validateApplicationForm(data) {
     if (!data.parentName?.trim()) errors.push('Parent full name is required');
     if (!data.parentRelationship?.trim()) errors.push('Relationship to student is required');
     if (!data.reportCardFile || !validateFile(data.reportCardFile, ['application/pdf'], 5 * 1024 * 1024)) errors.push('Valid report card PDF is required (max 5MB)');
-    if (!data.idDocumentFile || !validateFile(data.idDocumentFile, ['application/pdf', 'image/jpeg', 'image/png'], 5 * 1024 * 1024)) errors.push('Valid ID document is required (PDF or image, max 5MB)');
+    // A re-enrolling learner's ID document from last year is kept on file
+    // (idDocumentOnFile); a new one is optional, but must be valid if chosen.
+    const idFileOk = data.idDocumentFile && validateFile(data.idDocumentFile, ['application/pdf', 'image/jpeg', 'image/png'], 5 * 1024 * 1024);
+    if (data.idDocumentFile ? !idFileOk : !data.idDocumentOnFile) errors.push('Valid ID document is required (PDF or image, max 5MB)');
     if (data.selectedSubjects.length === 0) errors.push('Please select at least one subject');
     
     return errors.length > 0 ? errors : null;
@@ -148,7 +151,8 @@ export function initializeFormNavigation() {
                 alternateContact: sanitizeInput(elements.alternateContact.value.trim()),
                 selectedSubjects: Array.from(document.querySelectorAll('input[name="subjects"]:checked')).map(cb => cb.value),
                 reportCardFile: elements.reportCard.files[0],
-                idDocumentFile: elements.idDocument.files[0]
+                idDocumentFile: elements.idDocument.files[0],
+                idDocumentOnFile: hasIdDocumentOnFile()
             };
 
             const errors = validateApplicationForm(applicationData);
@@ -326,3 +330,47 @@ export function resetForms() {
 
 // Initialize real-time validation when the module loads
 setupRealTimeValidation();
+
+// --- Re-enrolment (returning learners) ---
+
+// The ID document a re-enrolling learner already has on file, if any.
+const prefilled = { idDocumentUrl: '' };
+
+export function hasIdDocumentOnFile() {
+    return Boolean(prefilled.idDocumentUrl);
+}
+
+// Fill the application form with what startReEnrolment kept from last year
+// (personal, school and parent details, grade and subjects). Consents and
+// signatures are left empty: the learner and parent sign again.
+export function prefillApplicationForm(application) {
+    const set = (el, value) => { if (el && value !== undefined && value !== null) el.value = value; };
+    set(elements.firstName, application.firstName);
+    set(elements.lastName, application.lastName);
+    set(elements.emailInput, application.email);
+    set(elements.phoneInput, application.phone);
+    set(elements.school, application.school);
+    set(elements.gender, application.gender);
+    set(elements.parentName, application.parentName);
+    set(elements.parentRelationship, application.parentRelationship);
+    set(elements.parentEmailInput, application.parentEmail);
+    set(elements.parentPhoneInput, application.parentPhone);
+    set(elements.alternateContact, application.alternateContact);
+    set(elements.learnerId, application.learnerId);
+    if (elements.gradeSelect && application.grade) {
+        elements.gradeSelect.value = application.grade;
+        updateSubjects(application.grade);
+        const chosen = Array.isArray(application.selectedSubjects) ? application.selectedSubjects : [];
+        document.querySelectorAll('input[name="subjects"]').forEach(cb => { cb.checked = chosen.includes(cb.value); });
+    }
+
+    Object.values(signaturePads).forEach(pad => { if (pad && pad.clear) pad.clear(); });
+    [elements.consentCheckbox, elements.rulesAgreement, elements.finalAgreement].forEach(cb => { if (cb) cb.checked = false; });
+
+    prefilled.idDocumentUrl = application.idDocumentUrl || '';
+    if (elements.idDocumentName) {
+        elements.idDocumentName.textContent = prefilled.idDocumentUrl
+            ? 'Your ID document from last year is on file. Upload a new one only if it has changed.'
+            : '';
+    }
+}

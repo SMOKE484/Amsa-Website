@@ -25,6 +25,14 @@ service cloud.firestore {
 
       // Applications hold payment records; students can't delete them.
       allow delete: if isAdminUser();
+
+      // Earlier years' records, archived by the startReEnrolment Cloud
+      // Function (Admin SDK) when a learner re-enrols. The learner and admins
+      // may read them; nobody writes them from a client, admins included.
+      match /history/{year} {
+        allow read: if isOwner(userId) || isAdminUser();
+        allow write: if false;
+      }
     }
 
     // The academic year new applications enrol for. Applications without
@@ -40,7 +48,12 @@ service cloud.firestore {
     // Fields only the server (or an admin) may write.
     function serverOwnedApplicationFields() {
       return ['payments', 'lastPaymentDate', 'tuitionAmount', 'tuitionPaid',
-              'statusUpdates', 'lastStatusUpdateTimestamp', 'registrationFee'];
+              'statusUpdates', 'lastStatusUpdateTimestamp', 'registrationFee',
+              // Re-enrolment (startReEnrolment): previousEnrolmentYear makes the
+              // registration fee R150, so a student must never set it.
+              'previousEnrolmentYear', 'reEnrolledAt',
+              // Overdue months, flagged by the server (FEES-2027 phase 5).
+              'overdueMonths'];
     }
 
     function isPreSubmission(data) {

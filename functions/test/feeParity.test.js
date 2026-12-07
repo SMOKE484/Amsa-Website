@@ -45,6 +45,50 @@ describe("browser feeRules.js matches the server's paymentRules.js", () => {
         assert.equal(browser.registrationDueCents({}), server.registrationDueCents({}));
     });
 
+    test("same registration breakdown for new and returning learners (and odd previousEnrolmentYear values)", () => {
+        const enrolment = require("../enrolmentRules");
+        for (const previousEnrolmentYear of [undefined, null, 2025, 2026, "2026", 0, 2026.5]) {
+            const app = previousEnrolmentYear === undefined ? {} : { previousEnrolmentYear };
+            assert.deepEqual(browser.registrationBreakdownCents(app), enrolment.registrationBreakdownCents(app),
+                String(previousEnrolmentYear));
+            assert.equal(browser.registrationDueCents(app), enrolment.registrationFeeCents(app), String(previousEnrolmentYear));
+        }
+        assert.equal(browser.registrationDueCents({ previousEnrolmentYear: 2026 }), 15000);
+    });
+
+    test("the browser's enrolmentRules.js agrees with the server on who may re-enrol and the year filed under", async () => {
+        const enrolment = require("../enrolmentRules");
+        const browserEnrolment = await import(pathToFileURL(
+            path.join(__dirname, "..", "..", "applicationScripts", "enrolmentRules.js")).href);
+        const NOW = "2026-12-08T08:00:00.000Z";
+        const statuses = [undefined, "", "application_pending", "initiated", "submitted", "under-review", "approved", "rejected"];
+        const paymentStatuses = [undefined, "pending", "application_paid", "fully_paid"];
+        const years = [{}, { enrolmentYear: 2026 }, { enrolmentYear: 2027 }, { enrolmentYear: "2026" },
+            { submittedAt: "2025-06-01T08:00:00Z" }, { submittedAt: "2025-12-31T23:30:00Z" },
+            { submittedAt: "2027-02-01T08:00:00Z" }, { submittedAt: { seconds: 1750000000 } }];
+        let checked = 0;
+        for (const status of statuses) {
+            for (const paymentStatus of paymentStatuses) {
+                for (const year of years) {
+                    const app = { status, paymentStatus, ...year };
+                    const label = JSON.stringify(app);
+                    const server = enrolment.planReEnrolment(app, 2027, NOW);
+                    assert.equal(browserEnrolment.canReEnrol(app), server.ok, `canReEnrol ${label}`);
+                    assert.equal(browserEnrolment.previousYearOf(app), enrolment.previousYearOf(app), `year ${label}`);
+                    if (server.ok) {
+                        assert.deepEqual(browserEnrolment.reEnrolmentFee(app), enrolment.registrationBreakdownCents(server.reset),
+                            `fee after re-enrolling ${label}`);
+                        assert.equal(browserEnrolment.isReturningLearner(server.reset), server.returning, `returning ${label}`);
+                        assert.equal(browserEnrolment.isReEnrolmentInProgress(server.reset), true, `in progress ${label}`);
+                    }
+                    checked++;
+                }
+            }
+        }
+        assert.equal(browserEnrolment.canReEnrol(null), false);
+        assert.ok(checked > 200);
+    });
+
     test("same enrolment year", () => {
         assert.equal(browser.ENROLMENT_YEAR, server.ENROLMENT_YEAR);
     });

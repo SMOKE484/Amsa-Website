@@ -7,7 +7,9 @@ const crypto = require("crypto");
 const { PDFDocument, StandardFonts, rgb } = require("pdf-lib");
 const {
     planPaymentUpdate, scheduledMonthDue, reminderBody, monthLabelToKey, paymentBelongsTo, parseMetadata, cachedVerificationResult,
+    ENROLMENT_YEAR,
 } = require("./paymentRules");
+const { planReEnrolment } = require("./enrolmentRules");
 
 admin.initializeApp();
 
@@ -175,6 +177,62 @@ exports.verifyPaystackPayment = onCall(
             await logPaymentError({ errorMessage: error.message, stage: "record" });
             throw new HttpsError("internal", "Unable to verify payment");
         }
+    }
+);
+
+// A learner from an earlier year re-enrols for ENROLMENT_YEAR on the same
+// account: in one transaction the old record is archived to
+// applications/{uid}/history/{year} and the application is reset to a draft
+// (planReEnrolment in enrolmentRules.js decides who may and what is kept).
+// Students can't do this themselves: previousEnrolmentYear (which makes the
+// registration fee R150) and the history subcollection are server-owned in
+// firestore.rules. Idempotent: a retry after it worked returns success with
+// changed: false. Error messages here are shown to the learner.
+exports.startReEnrolment = onCall(
+    { cors: true, invoker: "public" },
+    async (request) => {
+        if (!request.auth) {
+            throw new HttpsError("unauthenticated", "Please sign in to re-enrol.");
+        }
+        const userId = request.auth.uid;
+        const db = admin.firestore();
+        const appRef = db.collection("applications").doc(userId);
+
+        let result;
+        try {
+            result = await db.runTransaction(async (transaction) => {
+                const appSnap = await transaction.get(appRef);
+                const plan = planReEnrolment(appSnap.exists ? appSnap.data() : null, ENROLMENT_YEAR, new Date().toISOString());
+                if (!plan.ok) return plan;
+
+                const historyRef = appRef.collection("history").doc(String(plan.previousYear));
+                const historySnap = await transaction.get(historyRef);
+                if (historySnap.exists) return { ok: false, reason: "history_exists" };
+
+                transaction.set(historyRef, plan.archive);
+                transaction.set(appRef, { ...plan.reset, updatedAt: admin.firestore.FieldValue.serverTimestamp() });
+                return plan;
+            });
+        } catch (error) {
+            console.error(`Re-enrolment failed for ${userId}:`, error.message);
+            throw new HttpsError("internal", "We couldn't re-enrol you right now. Please check your connection and try again.");
+        }
+
+        if (result.ok) {
+            console.log(`Re-enrolled ${userId} from ${result.previousYear} (returning: ${result.returning})`);
+            return { success: true, changed: true, returning: result.returning };
+        }
+        if (result.reason === "already_current") {
+            return { success: true, changed: false };
+        }
+        if (result.reason === "history_exists") {
+            // An archive for that year already exists but the application wasn't
+            // reset (e.g. an admin restored it): don't overwrite the archive.
+            console.warn(`Re-enrolment for ${userId}: history already exists, needs an admin`);
+            throw new HttpsError("failed-precondition",
+                "Your previous year's record is already archived. Please contact AMSA support to finish re-enrolling.");
+        }
+        throw new HttpsError("failed-precondition", result.message);
     }
 );
 

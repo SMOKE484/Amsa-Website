@@ -57,9 +57,16 @@ export function upfrontSavingCents(subjectCount) {
 }
 
 // The registration (application) fee, itemised so the R50 student card is
-// never an unexplained extra. Every learner is new for now; returning
-// learners (R150, no card) come with re-enrolment.
-export function registrationBreakdownCents() {
+// never an unexplained extra. A returning learner (previousEnrolmentYear, a
+// real year, set only by the startReEnrolment Cloud Function) pays R150 and
+// no card -- they already have one. Twin of registrationBreakdownCents in
+// functions/paymentRules.js (parity-tested).
+export function registrationBreakdownCents(application) {
+    const previous = application && application.previousEnrolmentYear;
+    if (Number.isInteger(previous) && previous >= 2000) {
+        const registration = FEES_CENTS.registration.returning;
+        return { type: 'returning', registration, studentCard: 0, total: registration };
+    }
     const { new: registration, studentCard } = FEES_CENTS.registration;
     return { type: 'new', registration, studentCard, total: registration + studentCard };
 }
