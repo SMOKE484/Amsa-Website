@@ -3,7 +3,7 @@
 import { elements, subjects } from './constants.js';
 import { signInWithGoogle, doLogout } from './auth.js';
 import { showSection, updateSubjects, updateButtonState } from './ui.js';
-import { submitApplication, initializeFormNavigation, getApplicationData } from './form.js';
+import { initializeFormNavigation, getApplicationData } from './form.js';
 import { initializeSignaturePads, clearSignature, clearLearnerSignature, clearParentSignaturePledge } from './signature.js';
 import { handleFileUpload, handleFileDrop } from './storage.js';
 import { checkApplicationStatus, handlePaymentReturn, loadDashboardData, setupApplicationListener,preSaveApplication } from './database.js';

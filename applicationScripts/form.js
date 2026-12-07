@@ -2,7 +2,6 @@
 import { elements } from './constants.js';
 import { sanitizeInput, validateEmail, validatePhone, validateId, validateDate, validateFile, showToast, withErrorHandling, retryOperation, updateProgressIndicator } from './utilities.js';
 import { showSection } from './ui.js';
-import { saveApplicationAsDraft, completeApplicationSubmission } from './database.js';
 import { signaturePads } from './signature.js';
 
 // Form state management
@@ -67,68 +66,6 @@ export function validatePledgeForm(data) {
     if (!data.finalAgreement) errors.push('You must confirm all information and agree to terms');
     
     return errors.length > 0 ? errors : null;
-}
-
-// Enhanced form submission with better error handling
-export async function submitApplication(e) {
-    if (formState.isSubmitting) {
-        showToast('Application is already being submitted. Please wait.', 'warning');
-        return null;
-    }
-    
-    formState.isSubmitting = true;
-    
-    try {
-        const user = window.firebaseAuth.currentUser;
-        if (!user || !user.uid) {
-            throw new Error('Please sign in before submitting your application.');
-        }
-
-        // Collect form data
-        const formData = await getApplicationData();
-        
-        if (!formData) {
-            throw new Error('Failed to collect application data');
-        }
-
-        // Validate all forms
-        const validationErrors = [
-            ...(validateApplicationForm(formData) || []),
-            ...(validateConsentForm(formData) || []),
-            ...(validateRulesForm(formData) || []),
-            ...(validatePledgeForm(formData) || [])
-        ];
-
-        if (validationErrors.length > 0) {
-            throw new Error(validationErrors.join('. '));
-        }
-
-        // Check for existing application
-        const appRef = window.firebaseDoc(window.firebaseDb, 'applications', formData.id);
-        const existingDoc = await window.firebaseGetDoc(appRef);
-
-        if (existingDoc.exists() && existingDoc.data().paymentStatus === 'application_paid') {
-            // Complete existing application
-            await completeApplicationSubmission(formData);
-            return formData;
-        }
-
-        // Save as draft first with retry logic
-        await retryOperation(
-            () => saveApplicationAsDraft(formData),
-            3,
-            1000
-        );
-
-        return formData;
-
-    } catch (error) {
-        console.error('Submission error:', error);
-        showToast(error.message || 'Error processing application. Please try again.', 'error');
-        return null;
-    } finally {
-        formState.isSubmitting = false;
-    }
 }
 
 // Enhanced application data collection

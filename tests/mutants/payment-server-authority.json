@@ -1,0 +1,268 @@
+[
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "app fee threshold off by one",
+    "from": "if (paid < FEES_CENTS.application) return reject(\"amount_mismatch\");",
+    "to": "if (paid < FEES_CENTS.application - 1) return reject(\"amount_mismatch\");"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "drop currency check",
+    "from": "if (paystack.currency !== \"ZAR\") return reject(\"currency_mismatch\");",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "always set submitted",
+    "from": "if (PRE_SUBMISSION_STATUSES.includes(application.status)) update.status = \"submitted\";",
+    "to": "update.status = \"submitted\";"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "drop invalid plan check",
+    "from": "if (!PLANS.includes(paymentPlan)) return reject(\"invalid_plan\");",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "drop no_subjects check",
+    "from": "if (subjectCount === 0) return reject(\"no_subjects\");",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "drop fully_paid guard",
+    "from": "if (application.paymentStatus === \"fully_paid\") return reject(\"already_paid\");",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "drop approval check",
+    "from": "if (application.status !== \"approved\") return reject(\"not_approved\");",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "drop upfront amount check",
+    "from": "if (paid < totalCents) return reject(\"amount_mismatch\");",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "drop plan_mismatch check",
+    "from": "return reject(\"plan_mismatch\");",
+    "to": "/* no-op */"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "monthly threshold off by one",
+    "from": "if (paid < monthlyInstalmentCents(subjectCount, paymentPlan)) return reject(\"amount_mismatch\");",
+    "to": "if (paid < monthlyInstalmentCents(subjectCount, paymentPlan) - 1) return reject(\"amount_mismatch\");"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "ceil -> floor",
+    "from": "return Math.ceil(subjectTotalCents(subjectCount, paymentPlan) / PLAN_MONTHS[paymentPlan]);",
+    "to": "return Math.floor(subjectTotalCents(subjectCount, paymentPlan) / PLAN_MONTHS[paymentPlan]);"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "drop missing-start-date guard",
+    "from": "if (!isFirstPayment && !application.paymentStartDate) return reject(\"month_not_in_schedule\");",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "first payment always first month",
+    "from": "monthKey = schedule.find((key) => !isPaid(key));",
+    "to": "monthKey = schedule[0];"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "drop month-in-schedule check",
+    "from": "if (!schedule.includes(monthKey)) return reject(\"month_not_in_schedule\");",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "drop month already paid check",
+    "from": "if (isPaid(monthKey)) return reject(\"month_already_paid\");",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "allPaid never true",
+    "from": "const allPaid = schedule.every((key) => key === monthKey || isPaid(key));",
+    "to": "const allPaid = false;"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "fully_paid not set on completion",
+    "from": "if (allPaid) update.paymentStatus = \"fully_paid\";",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "instalment start date not saved",
+    "from": "if (!application.paymentStartDate) update.paymentStartDate = startDate;",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "timezone UTC instead of SAST",
+    "from": "const TIME_ZONE = \"Africa/Johannesburg\";",
+    "to": "const TIME_ZONE = \"UTC\";"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "clamp max 3",
+    "from": "return Math.min(Math.max(count, 1), 4);",
+    "to": "return Math.min(Math.max(count, 1), 3);"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "six months -> 5",
+    "from": "const PLAN_MONTHS = { sixMonths: 6, tenMonths: 10 };",
+    "to": "const PLAN_MONTHS = { sixMonths: 5, tenMonths: 10 };"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "ownership: missing application_id accepted",
+    "from": "return Boolean(userId) && metadata.application_id === userId;",
+    "to": "return Boolean(userId) && (!metadata.application_id || metadata.application_id === userId);"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "cached rejection becomes success",
+    "from": "if (verification.outcome === \"rejected\") {",
+    "to": "if (verification.outcome === \"rejected-x\") {"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "JSON metadata not parsed",
+    "from": "return JSON.parse(metadata) || {};",
+    "to": "return {};"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "fee table changed",
+    "from": "2: { upfront: 210000, sixMonths: 230000, tenMonths: 250000 },",
+    "to": "2: { upfront: 210000, sixMonths: 230000, tenMonths: 240000 },"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "month recorded amount wrong",
+    "from": "[`payments.${monthKey}`]: { amount: paid / 100, paid: true, paidAt: nowIso, reference },",
+    "to": "[`payments.${monthKey}`]: { amount: paid, paid: true, paidAt: nowIso, reference },"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "drop double app-fee guard",
+    "from": "if (application.paymentStatus === \"application_paid\" || application.paymentStatus === \"fully_paid\") {",
+    "to": "if (false) {"
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "drop subject_fees amount check",
+    "from": "if (paid < subjectTotalCents(subjectCount, paymentPlan)) return reject(\"amount_mismatch\");",
+    "to": ""
+  },
+  {
+    "suite": "node",
+    "file": "functions/paymentRules.js",
+    "name": "upfront overwrites existing start date",
+    "from": "        if (!application.paymentStartDate) update.paymentStartDate = nowIso;",
+    "to": "        update.paymentStartDate = nowIso;"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "client writes app fee status again",
+    "from": "                // Application fee paid",
+    "to": "                await window.firebaseSetDoc(null, { paymentStatus: 'application_paid' }, { merge: true });"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "client writes tuition again",
+    "from": "            // fields. The dashboard refresh below shows the result.",
+    "to": "            await window.firebaseRunTransaction(window.firebaseDb, async () => {});"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "app-fee rejected branch removed",
+    "from": "        } else if (verifyResult.rejected) {\n            showPaymentNeedsSupport(response.reference, verifyResult.message);\n            paymentState.isProcessing = false;\n        } else if",
+    "to": "        } else if"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "tuition rejected does not lock month",
+    "from": "            if (month) lockMonthButtonForSupport(month);\n        } else if (verifyResult.verificationErrored) {",
+    "to": "        } else if (verifyResult.verificationErrored) {"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "allPaid toast condition flipped",
+    "from": "                if (verifyResult.allPaid === true) {",
+    "to": "                if (verifyResult.allPaid === false) {"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "support message drops reference",
+    "from": "        `with reference \"${reference}\" and we'll credit or refund it.`,",
+    "to": "        `and we'll credit or refund it.`,"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/payments.js",
+    "name": "support message drops reason",
+    "from": "        `${reason || 'it needs to be checked by our team.'} Please do NOT pay again",
+    "to": "        `Please do NOT pay again"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/database.js",
+    "name": "preSave paymentStatus not pending",
+    "from": "            paymentStatus: 'pending',    // Means \"Not paid yet\"",
+    "to": "            paymentStatus: 'application_paid',"
+  },
+  {
+    "suite": "browser",
+    "file": "applicationScripts/database.js",
+    "name": "preSave without merge",
+    "from": "            () => window.firebaseSetDoc(appRef, applicationData, { merge: true }),",
+    "to": "            () => window.firebaseSetDoc(appRef, applicationData),"
+  }
+]

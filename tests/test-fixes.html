@@ -37,6 +37,14 @@
     <div class="payment-status-text" style="display:none"></div>
     <div class="payment-status-badge" style="display:none"></div>
 
+    <!-- applicationScripts/form.js attaches blur validation to these at
+         module-load time (#email and #phone are shared with the trip stubs
+         below), so importing payments.js/database.js needs them to exist. -->
+    <div style="display:none">
+        <input id="parentPhone">
+        <input id="learnerId">
+    </div>
+
     <!-- Minimal DOM stubs required by tripScripts (constants.js reads these
          at module-load time; collectTripFormData()/validateTripForm()
          read .value/.checked off them) -->
@@ -206,20 +214,21 @@
 
         // ─── Tests ──────────────────────────────────────────────────────────────
 
-        // BUG 4 — form.js wrong status string
+        // BUG 4 — wrong status string ('paid' instead of 'application_paid'). The
+        // original check lived in form.js's submitApplication, which was dead code
+        // and has been removed; guard every application script against the old value.
         await test(
-            'Bug 4 — form.js checks application_paid (not paid)',
+            "Bug 4 — no application script compares paymentStatus to the non-existent value 'paid'",
             'source verification',
             async () => {
-                const src = await fetch('../applicationScripts/form.js').then(r => r.text());
-                assert(
-                    src.includes("paymentStatus === 'application_paid'"),
-                    "form.js does not contain paymentStatus === 'application_paid'"
-                );
-                assert(
-                    !src.includes("paymentStatus === 'paid'"),
-                    "form.js still has the old paymentStatus === 'paid' check"
-                );
+                const files = ['form.js', 'database.js', 'payments.js', 'dashboard.js', 'main.js', 'ui.js'];
+                for (const file of files) {
+                    const src = await fetch(`../applicationScripts/${file}`).then(r => r.text());
+                    assert(
+                        !/paymentStatus\s*===?\s*'paid'/.test(src),
+                        `${file} compares paymentStatus to 'paid' — the real values are pending, application_paid and fully_paid`
+                    );
+                }
             }
         );
 
@@ -278,23 +287,30 @@
             }
         );
 
-        // BUG 14 — setDoc without merge:true
+        // BUG 14 — setDoc without merge:true. The application is now saved once,
+        // by preSaveApplication, before the fee is paid (the old post-payment
+        // completeApplicationSubmission path was dead code and has been removed).
         await test(
-            'Bug 14 — completeApplicationSubmission calls setDoc with { merge: true }',
-            'source verification',
+            'Bug 14 — preSaveApplication saves with { merge: true } and only pre-submission statuses',
+            'live execution',
             async () => {
-                const src = await fetch('../applicationScripts/database.js').then(r => r.text());
-                const fnStart = src.indexOf('async function completeApplicationSubmission');
-                assert(fnStart !== -1, 'completeApplicationSubmission not found in database.js');
-
-                // Slice out just that function's body (up to the next export or end)
-                const nextExport = src.indexOf('\nexport ', fnStart + 1);
-                const fnBody = src.slice(fnStart, nextExport === -1 ? fnStart + 3000 : nextExport);
-
-                assert(
-                    fnBody.includes('{ merge: true }'),
-                    'completeApplicationSubmission does not pass { merge: true } to setDoc'
-                );
+                const { preSaveApplication } = await import('../applicationScripts/database.js');
+                const originalSetDoc = window.firebaseSetDoc;
+                const originalUser = window.firebaseAuth.currentUser;
+                const calls = [];
+                window.firebaseSetDoc = async (ref, data, opts) => { calls.push({ data, opts }); };
+                window.firebaseAuth.currentUser = { uid: 'student1' };
+                try {
+                    await preSaveApplication({ firstName: 'Jane', selectedSubjects: ['Mathematics'] });
+                    assert(calls.length === 1, `Expected one setDoc call, got ${calls.length}`);
+                    assert(calls[0].opts && calls[0].opts.merge === true, 'preSaveApplication does not pass { merge: true } to setDoc');
+                    assert(calls[0].data.status === 'initiated', `Expected status 'initiated', got '${calls[0].data.status}'`);
+                    assert(calls[0].data.paymentStatus === 'pending',
+                        `Expected paymentStatus 'pending' (firestore.rules rejects anything else from a student), got '${calls[0].data.paymentStatus}'`);
+                } finally {
+                    window.firebaseSetDoc = originalSetDoc;
+                    window.firebaseAuth.currentUser = originalUser;
+                }
             }
         );
 
@@ -334,32 +350,173 @@
             }
         );
 
-        // BUG 17 — monthly payment race condition
+        // BUG 17 — monthly payment race condition. Recording a month and the
+        // "all paid" check now happen in ONE server transaction inside
+        // verifyPaystackPayment (functions/test/paymentRules.test.js covers the
+        // decision logic); the client no longer writes payments at all.
         await test(
-            'Bug 17 — recordMonthlyPaymentAndCheckCompletion exists and uses firebaseRunTransaction',
+            'Bug 17 — verifyPaystackPayment records payments in a Firestore transaction using planPaymentUpdate',
             'source verification',
             async () => {
-                const src = await fetch('../applicationScripts/payments.js').then(r => r.text());
+                const src = await fetch('../functions/index.js').then(r => r.text());
+                const fnStart = src.indexOf('exports.verifyPaystackPayment');
+                assert(fnStart !== -1, 'verifyPaystackPayment not found in functions/index.js');
+                const fnEnd = src.indexOf('\nexports.', fnStart + 1);
+                const fnBody = src.slice(fnStart, fnEnd);
+                assert(fnBody.includes('db.runTransaction'), 'verifyPaystackPayment does not use a transaction');
+                assert(fnBody.includes('planPaymentUpdate('), 'verifyPaystackPayment does not use planPaymentUpdate');
+                assert(fnBody.includes('transaction.get(verificationRef)'),
+                    'The idempotency check is not inside the transaction — two concurrent calls could both apply one payment');
+            }
+        );
 
-                assert(
-                    src.includes('recordMonthlyPaymentAndCheckCompletion'),
-                    'Transaction-based function not found in payments.js'
-                );
+        // ════════════════════════════════════════════════════════════════════════
+        // PAYMENTS ARE RECORDED BY THE SERVER ONLY
+        // firestore.rules stops students writing payment fields, so the browser
+        // must never try to: it only shows what verifyPaystackPayment decided.
+        // ════════════════════════════════════════════════════════════════════════
 
-                const fnStart = src.indexOf('async function recordMonthlyPaymentAndCheckCompletion');
-                assert(fnStart !== -1, 'Function declaration not found');
+        // Runs fn with Firestore/Paystack mocked. Every client write is recorded in
+        // `writes`; Paystack's popup config is captured so tests can fire its callback.
+        async function withPaymentMocks(appDoc, verifyResponse, fn) {
+            const keys = ['firebaseGetDoc', 'firebaseSetDoc', 'firebaseUpdateDoc', 'firebaseRunTransaction',
+                'firebaseCallable', 'PaystackPop', 'loadDashboardData'];
+            const saved = {};
+            keys.forEach(k => { saved[k] = window[k]; });
+            const writes = [];
+            let paystackConfig = null;
+            window.firebaseGetDoc = async () => ({ exists: () => true, data: () => ({ ...appDoc }) });
+            window.firebaseSetDoc = async (ref, data, opts) => { writes.push({ op: 'setDoc', data, opts }); };
+            window.firebaseUpdateDoc = async (ref, data) => { writes.push({ op: 'updateDoc', data }); };
+            window.firebaseRunTransaction = async () => { writes.push({ op: 'runTransaction' }); return false; };
+            window.firebaseCallable = () => async () => ({ data: verifyResponse });
+            window.PaystackPop = { setup: (cfg) => { paystackConfig = cfg; return { openIframe() {} }; } };
+            window.loadDashboardData = () => {};
+            const toastContainer = document.getElementById('toastContainer');
+            toastContainer.innerHTML = '';
+            try {
+                await fn({
+                    writes,
+                    getConfig: () => paystackConfig,
+                    toasts: () => toastContainer.textContent,
+                    fireCallback: async (response) => {
+                        assert(paystackConfig, 'Paystack popup was never opened');
+                        paystackConfig.callback(response);
+                        await new Promise(resolve => setTimeout(resolve, 100));
+                    }
+                });
+            } finally {
+                keys.forEach(k => { window[k] = saved[k]; });
+            }
+        }
 
-                const fnBody = src.slice(fnStart, fnStart + 2000);
-                assert(
-                    fnBody.includes('firebaseRunTransaction'),
-                    'firebaseRunTransaction not called inside recordMonthlyPaymentAndCheckCompletion'
-                );
+        const approvedApp = {
+            id: 'student1', email: 'jane@example.com', firstName: 'Jane', lastName: 'Doe',
+            status: 'approved', paymentStatus: 'application_paid',
+            selectedSubjects: ['Mathematics', 'Physical Sciences'],
+            paymentPlan: 'sixMonths', paymentStartDate: '2026-03-10T08:00:00.000Z'
+        };
 
-                // Also verify handleTuitionPaymentCallback uses the new function
-                assert(
-                    src.includes('await recordMonthlyPaymentAndCheckCompletion('),
-                    'handleTuitionPaymentCallback does not call the new transaction function'
-                );
+        await test(
+            'Payments — a verified monthly instalment makes no client-side Firestore writes',
+            'live execution',
+            async () => {
+                const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
+                await withPaymentMocks(approvedApp, { success: true, allPaid: false }, async (m) => {
+                    await initiateTuitionPayment(approvedApp, 'sixMonths', 'April 2026');
+                    await m.fireCallback({ status: 'success', reference: 'REF_MONTH' });
+                    assert(m.writes.length === 0, `Client wrote to Firestore: ${JSON.stringify(m.writes)}`);
+                    assert(m.toasts().includes('April 2026 payment successful'), `Expected a success toast, got: "${m.toasts()}"`);
+                });
+            }
+        );
+
+        await test(
+            'Payments — the final instalment tells the student they are fully paid (from the server result)',
+            'live execution',
+            async () => {
+                const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
+                await withPaymentMocks(approvedApp, { success: true, allPaid: true }, async (m) => {
+                    await initiateTuitionPayment(approvedApp, 'sixMonths', 'August 2026');
+                    await m.fireCallback({ status: 'success', reference: 'REF_LAST' });
+                    assert(m.writes.length === 0, `Client wrote to Firestore: ${JSON.stringify(m.writes)}`);
+                    assert(m.toasts().includes('All tuition payments completed'), `Expected a completion toast, got: "${m.toasts()}"`);
+                });
+            }
+        );
+
+        await test(
+            'Payments — a verified upfront / first tuition payment makes no client-side Firestore writes',
+            'live execution',
+            async () => {
+                const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
+                for (const plan of ['upfront', 'sixMonths']) {
+                    await withPaymentMocks({ ...approvedApp, paymentPlan: plan }, { success: true, allPaid: plan === 'upfront' }, async (m) => {
+                        await initiateTuitionPayment({ ...approvedApp, paymentPlan: plan }, plan, null);
+                        await m.fireCallback({ status: 'success', reference: `REF_FIRST_${plan}` });
+                        assert(m.writes.length === 0, `Client wrote to Firestore for ${plan}: ${JSON.stringify(m.writes)}`);
+                    });
+                }
+            }
+        );
+
+        await test(
+            'Payments — a tuition payment the server rejects tells the student NOT to pay again, with the reference',
+            'live execution',
+            async () => {
+                const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
+                const monthButton = document.createElement('button');
+                monthButton.className = 'pay-month-btn';
+                monthButton.setAttribute('data-month', 'April 2026');
+                document.body.appendChild(monthButton);
+                try {
+                    const rejected = { success: false, rejected: true, reason: 'amount_mismatch', message: 'The amount paid is less than the amount due.' };
+                    await withPaymentMocks(approvedApp, rejected, async (m) => {
+                        await initiateTuitionPayment(approvedApp, 'sixMonths', 'April 2026');
+                        await m.fireCallback({ status: 'success', reference: 'REF_REJECTED' });
+                        const text = m.toasts();
+                        assert(m.writes.length === 0, `Client wrote to Firestore: ${JSON.stringify(m.writes)}`);
+                        assert(text.includes('do NOT pay again'), `Expected a do-not-pay-again warning, got: "${text}"`);
+                        assert(text.includes('REF_REJECTED'), `Expected the Paystack reference in the message, got: "${text}"`);
+                        assert(text.includes('less than the amount due'), `Expected the server's reason in the message, got: "${text}"`);
+                        assert(monthButton.disabled, 'The month button was left clickable — the student could pay twice');
+                    });
+                } finally {
+                    monthButton.remove();
+                }
+            }
+        );
+
+        await test(
+            'Payments — a verified application fee makes no client-side Firestore writes',
+            'live execution',
+            async () => {
+                const { initiatePaystackPayment } = await import('../applicationScripts/payments.js');
+                const pendingApp = { ...approvedApp, status: 'initiated', paymentStatus: 'pending' };
+                await withPaymentMocks(pendingApp, { success: true, allPaid: false }, async (m) => {
+                    await initiatePaystackPayment(pendingApp, 'application');
+                    await m.fireCallback({ status: 'success', reference: 'REF_APP' });
+                    assert(m.writes.length === 0, `Client wrote to Firestore: ${JSON.stringify(m.writes)}`);
+                    assert(m.toasts().includes('Application fee paid successfully'), `Expected a success toast, got: "${m.toasts()}"`);
+                });
+            }
+        );
+
+        await test(
+            'Payments — an application fee the server rejects tells the student NOT to pay again, with the reference',
+            'live execution',
+            async () => {
+                const { initiatePaystackPayment } = await import('../applicationScripts/payments.js');
+                const pendingApp = { ...approvedApp, status: 'initiated', paymentStatus: 'pending' };
+                const rejected = { success: false, rejected: true, reason: 'amount_mismatch', message: 'The amount paid is less than the amount due.' };
+                await withPaymentMocks(pendingApp, rejected, async (m) => {
+                    await initiatePaystackPayment(pendingApp, 'application');
+                    await m.fireCallback({ status: 'success', reference: 'REF_APP_REJECTED' });
+                    const text = m.toasts();
+                    assert(m.writes.length === 0, `Client wrote to Firestore: ${JSON.stringify(m.writes)}`);
+                    assert(text.includes('do NOT pay again') && text.includes('REF_APP_REJECTED'),
+                        `Expected a do-not-pay-again warning with the reference, got: "${text}"`);
+                });
             }
         );
 
@@ -582,7 +739,8 @@
                 const src = await fetch('../applicationScripts/payments.js').then(r => r.text());
                 const fnStart = src.indexOf('async function handleTuitionPaymentCallback');
                 assert(fnStart !== -1, 'handleTuitionPaymentCallback not found in payments.js');
-                const fnEnd = src.indexOf('\n// Atomically writes', fnStart);
+                const fnEnd = src.indexOf('\n// Get month names for payment plan', fnStart);
+                assert(fnEnd !== -1, 'Could not find the end of handleTuitionPaymentCallback (the comment after it moved)');
                 const fnBody = src.slice(fnStart, fnEnd === -1 ? fnStart + 3000 : fnEnd);
 
                 assert(

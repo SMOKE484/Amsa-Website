@@ -1,6 +1,5 @@
 import { elements } from './constants.js';
 import { showToast } from './utilities.js';
-import { updateApplicationPaymentStatus, completeApplicationSubmission } from './database.js';
 import { showSection } from './ui.js';
 
 // Fee structure based on the invoice (amounts in cents)
@@ -301,16 +300,8 @@ async function handlePaystackCallback(response, applicationData, paymentType) {
                 // Application fee paid
                 showToast('Application fee paid successfully! Finalizing...', 'success');
                 
-                // === UPDATED LOGIC START ===
-                // Data is already saved. We just update the status to 'submitted'.
-                
-                const appRef = window.firebaseDoc(window.firebaseDb, 'applications', applicationData.id);
-                
-                await window.firebaseSetDoc(appRef, {
-                    paymentStatus: 'application_paid',
-                    status: 'submitted', // Change 'initiated' to 'submitted'
-                    updatedAt: window.firebaseServerTimestamp ? window.firebaseServerTimestamp() : new Date()
-                }, { merge: true });
+                // verifyPaystackPayment has already set paymentStatus 'application_paid' and
+                // status 'submitted' server-side (students can't write those fields).
 
                 // Show dashboard (using existing logic)
                 setTimeout(() => {
@@ -324,12 +315,10 @@ async function handlePaystackCallback(response, applicationData, paymentType) {
                          window.loadDashboardData(applicationData.id, true);
                     }
                 }, 2000);
-                // === UPDATED LOGIC END ===
                 
             } else {
-                // Subject fees logic (Leave this exactly as it is)
+                // verifyPaystackPayment has already marked the student fully paid server-side.
                 showToast('Subject fees paid successfully! Your enrollment is complete.', 'success');
-                await updateApplicationPaymentStatus(applicationData.id, 'fully_paid');
                 setTimeout(() => {
                     if (window.loadDashboardData) window.loadDashboardData(applicationData.id);
                 }, 2000);
@@ -337,6 +326,9 @@ async function handlePaystackCallback(response, applicationData, paymentType) {
             
             paymentState.isProcessing = false;
             paymentState.retryCount = 0;
+        } else if (verifyResult.rejected) {
+            showPaymentNeedsSupport(response.reference, verifyResult.message);
+            paymentState.isProcessing = false;
         } else if (verifyResult.verificationErrored) {
             // Paystack's callback reported success, but we couldn't reach our server to confirm it
             // even after retries — don't invite a blind retry, the card may already be charged.
@@ -364,6 +356,18 @@ async function handlePaystackCallback(response, applicationData, paymentType) {
     } finally {
         showPaymentLoading(false);
     }
+}
+
+// The student WAS charged, but verifyPaystackPayment couldn't apply the payment automatically
+// (e.g. the amount didn't match the fee, or the month was already paid). It has been logged for
+// an admin to credit or refund — the one thing the student must not do is pay again.
+function showPaymentNeedsSupport(reference, reason) {
+    showToast(
+        `Your payment was received, but we couldn't apply it to your account automatically: ` +
+        `${reason || 'it needs to be checked by our team.'} Please do NOT pay again — contact support ` +
+        `with reference "${reference}" and we'll credit or refund it.`,
+        'error'
+    );
 }
 
 // Retries a few times before giving up — a transient network/cold-start blip here must not be
@@ -572,37 +576,18 @@ async function handleTuitionPaymentCallback(response, applicationData, paymentPl
         const paymentVerified = verifyResult.success === true;
 
         if (response.status === 'success' && paymentVerified) {
+            // verifyPaystackPayment has already recorded everything server-side (plan, the
+            // month's payment, fully_paid) in one transaction; students can't write those
+            // fields. The dashboard refresh below shows the result.
             if (paymentPlan === 'upfront') {
-                // Update application with payment plan and status for upfront payment
-                await updateApplicationWithPaymentPlan(applicationData.id, paymentPlan, amount);
                 showToast('Full tuition payment successful! Your enrollment is complete.', 'success');
-                await updateApplicationPaymentStatus(applicationData.id, 'fully_paid');
-
             } else {
-                // For installment payments, record the monthly payment
-                if (month) {
-                    // Cloud Function already wrote the payment server-side in verifyPaystackPayment.
-                    // Call client-side transaction as belt-and-suspenders (idempotent — safe to double-write).
-                    let allPaid = verifyResult.allPaid === true;
-                    try {
-                        const clientAllPaid = await recordMonthlyPaymentAndCheckCompletion(
-                            applicationData.id, paymentPlan, month, amount
-                        );
-                        allPaid = allPaid || clientAllPaid;
-                    } catch (txErr) {
-                        console.warn('Client-side monthly payment transaction failed (server already recorded it):', txErr);
-                    }
-                    showToast(`${month} payment successful!`, 'success');
-                    if (allPaid) {
-                        showToast('All tuition payments completed! Your enrollment is complete.', 'success');
-                    }
-                } else {
-                    // First payment for installment plan - save the plan
-                    await updateApplicationWithPaymentPlan(applicationData.id, paymentPlan, amount);
-                    showToast('Payment plan activated successfully!', 'success');
+                showToast(month ? `${month} payment successful!` : 'Payment plan activated and first payment received!', 'success');
+                if (verifyResult.allPaid === true) {
+                    showToast('All tuition payments completed! Your enrollment is complete.', 'success');
                 }
             }
-            
+
             paymentState.isProcessing = false;
             
             // Refresh dashboard to update payment status
@@ -612,6 +597,10 @@ async function handleTuitionPaymentCallback(response, applicationData, paymentPl
                 }
             }, 2000);
             
+        } else if (verifyResult.rejected) {
+            showPaymentNeedsSupport(response.reference, verifyResult.message);
+            paymentState.isProcessing = false;
+            if (month) lockMonthButtonForSupport(month);
         } else if (verifyResult.verificationErrored) {
             // Paystack's callback reported success, but we couldn't reach our server to confirm it
             // even after retries — the card may already be charged. Don't invite a blind retry:
@@ -643,92 +632,6 @@ async function handleTuitionPaymentCallback(response, applicationData, paymentPl
     }
 }
 
-// Atomically writes the monthly payment and, in the same transaction, sets
-// paymentStatus:'fully_paid' if all months are now covered. Returns true when
-// the student has finished all installments.
-async function recordMonthlyPaymentAndCheckCompletion(applicationId, paymentPlan, month, amount) {
-    if (typeof month !== 'string' || !month.trim()) {
-        throw new Error('Month must be a non-empty string');
-    }
-    if (typeof amount !== 'number' || amount <= 0 || isNaN(amount)) {
-        throw new Error('Payment amount must be a positive number');
-    }
-
-    const appRef = window.firebaseDoc(window.firebaseDb, 'applications', applicationId);
-    const monthKey = month.trim().toLowerCase().replace(/ /g, '_');
-    const monthsCount = paymentPlan === 'sixMonths' ? 6 : 10;
-    let allPaid = false;
-
-    await window.firebaseRunTransaction(window.firebaseDb, async (transaction) => {
-        const docSnap = await transaction.get(appRef);
-        const data = docSnap.exists() ? docSnap.data() : {};
-        const payments = { ...(data.payments || {}) };
-
-        payments[monthKey] = {
-            amount: amount / 100,
-            paid: true,
-            paidAt: new Date().toISOString(),
-            reference: `MONTHLY_${month.replace(/ /g, '_')}_${Date.now()}`
-        };
-
-        const startDate = data.paymentStartDate ? new Date(data.paymentStartDate) : new Date();
-        const monthNames = getMonthNames(monthsCount, startDate);
-        allPaid = monthNames.every(m => payments[m.toLowerCase().replace(/ /g, '_')]?.paid === true);
-
-        const updateData = {
-            paymentPlan,
-            [`payments.${monthKey}`]: payments[monthKey],
-            lastPaymentDate: payments[monthKey].paidAt,
-            updatedAt: new Date()
-        };
-        if (allPaid) updateData.paymentStatus = 'fully_paid';
-
-        transaction.update(appRef, updateData);
-    });
-
-    return allPaid;
-}
-
-// Check if all monthly payments are completed - FIXED VERSION
-async function checkIfAllPaymentsCompleted(applicationId, paymentPlan) {
-    try {
-        const appRef = window.firebaseDoc(window.firebaseDb, 'applications', applicationId);
-        const docSnap = await window.firebaseGetDoc(appRef);
-        
-        if (docSnap.exists()) {
-            const data = docSnap.data();
-            const payments = data.payments || {};
-            
-            console.log('Checking payment completion with data:', data);
-            console.log('Payments object:', payments);
-            
-            const monthsCount = paymentPlan === 'sixMonths' ? 6 : 10;
-            // *** FIXED *** Use paymentStartDate from data to generate the *correct* list of months
-            const startDate = data.paymentStartDate ? new Date(data.paymentStartDate) : new Date();
-            const monthNames = getMonthNames(monthsCount, startDate);
-            
-            const allPaid = monthNames.every(month => {
-                const monthKey = month.toLowerCase().replace(/ /g, '_');
-                const record = payments[monthKey];
-                if (typeof record !== 'object' || record === null) {
-                    console.warn(`Payment record for ${month} is missing or not an object:`, record);
-                    return false;
-                }
-                const isPaid = record.paid === true;
-                console.log(`Month ${month} paid:`, isPaid);
-                return isPaid;
-            });
-            
-            console.log('All payments completed:', allPaid);
-            return allPaid;
-        }
-        return false;
-    } catch (error) {
-        console.error('Error checking payment completion:', error);
-        return false;
-    }
-}
-
 // Get month names for payment plan
 // *** MODIFIED *** to accept a startDate
 function getMonthNames(monthsCount, startDate = new Date()) {
@@ -742,61 +645,6 @@ function getMonthNames(monthsCount, startDate = new Date()) {
     }
     
     return monthNames;
-}
-
-// Update application with payment plan
-async function updateApplicationWithPaymentPlan(applicationId, paymentPlan, totalAmount) {
-    const appRef = window.firebaseDoc(window.firebaseDb, 'applications', applicationId);
-    await window.firebaseSetDoc(appRef, {
-        paymentPlan: paymentPlan,
-        tuitionAmount: totalAmount / 100, // Convert cents to Rands
-        tuitionPaid: paymentPlan === 'upfront', // Only mark as paid if upfront
-        paymentStartDate: new Date().toISOString(),
-        updatedAt: window.firebaseServerTimestamp ? window.firebaseServerTimestamp() : new Date()
-    }, { merge: true });
-}
-
-// Record monthly payment - IMPROVED VERSION
-async function recordMonthlyPayment(applicationId, paymentPlan, month, amount) {
-    if (!month) {
-        console.error('Month parameter is required for recording monthly payment');
-        return;
-    }
-    
-    const appRef = window.firebaseDoc(window.firebaseDb, 'applications', applicationId);
-    const monthKey = month.toLowerCase().replace(/ /g, '_');
-    
-    // FIXED: Use proper nested structure for payments
-    const updateData = {
-        paymentPlan: paymentPlan,
-        [`payments.${monthKey}`]: {
-            amount: amount / 100,
-            paid: true,
-            paidAt: new Date().toISOString(),
-            reference: `MONTHLY_${month.replace(/ /g, '_')}_${Date.now()}`
-        },
-        updatedAt: window.firebaseServerTimestamp ? window.firebaseServerTimestamp() : new Date()
-    };
-    
-    console.log('Recording monthly payment for:', month);
-    console.log('Update data:', updateData);
-    
-    try {
-        await window.firebaseSetDoc(appRef, updateData, { merge: true });
-        console.log('Monthly payment recorded successfully for:', month);
-        
-        // Refresh the dashboard to show updated payment status
-        setTimeout(() => {
-            if (window.loadDashboardData) {
-                console.log('Refreshing dashboard data...');
-                window.loadDashboardData(applicationId);
-            }
-        }, 1000);
-        
-    } catch (error) {
-        console.error('Error recording monthly payment:', error);
-        throw error;
-    }
 }
 
 // Application fee modal (compulsory)
