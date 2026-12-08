@@ -293,7 +293,7 @@ describe("other collections", () => {
     });
 
     test("server-only collections and the admin list can't be written from a client", async () => {
-        for (const name of ["payment_verifications", "payment_errors", "trip_submission_locks", "trip_errors"]) {
+        for (const name of ["payment_verifications", "payment_errors", "trip_submission_locks", "trip_errors", "email_log", "invoice_counters"]) {
             await assertFails(getDoc(doc(admin(), name, "x")))
                 .catch((e) => {
                     throw new Error(`${name}: ${e.message}`);

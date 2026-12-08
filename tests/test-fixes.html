@@ -471,6 +471,45 @@
             }
         );
 
+        test(
+            'Auto-billing step 2 — parent emails are sent from the payment and approval triggers, once each, via the tested rules',
+            'source verification',
+            async () => {
+                const src = await fetch('../functions/index.js').then(r => r.text());
+                const section = (name) => {
+                    const start = src.indexOf(`exports.${name}`);
+                    assert(start !== -1, `${name} not found in functions/index.js`);
+                    const end = src.indexOf('\nexports.', start + 1);
+                    return src.slice(start, end === -1 ? undefined : end);
+                };
+                const onPayment = section('emailOnPaymentRecorded');
+                assert(onPayment.includes('onDocumentCreated(') && onPayment.includes('"payment_verifications/{reference}"'),
+                    'emailOnPaymentRecorded must fire when a payment_verifications document is created');
+                assert(onPayment.includes('paymentEmailEvent('),
+                    'emailOnPaymentRecorded must decide with paymentEmailEvent (only applied payments; tested in functions/test/emailRules.test.js)');
+                const onApproval = section('emailOnApproval');
+                assert(onApproval.includes('onDocumentUpdated(') && onApproval.includes('"applications/{uid}"'),
+                    'emailOnApproval must fire on application updates');
+                assert(onApproval.includes('approvalEmailEvent('),
+                    'emailOnApproval must decide with approvalEmailEvent (not on re-registration; tested in emailRules.test.js)');
+                for (const [name, body] of [['emailOnPaymentRecorded', onPayment], ['emailOnApproval', onApproval]]) {
+                    assert(body.includes('sendEmailOnce('), `${name} must send through sendEmailOnce (the email_log lock)`);
+                }
+
+                const once = src.slice(src.indexOf('async function sendEmailOnce'), src.indexOf('\nexports.', src.indexOf('async function sendEmailOnce')));
+                assert(once.length > 0, 'sendEmailOnce not found');
+                assert(once.indexOf('runTransaction') !== -1 && once.indexOf('claimDecision(') > once.indexOf('runTransaction'),
+                    'sendEmailOnce must claim the email_log entry inside a transaction, or two runs could both send');
+                assert(once.includes('emailRecipient('), 'sendEmailOnce must send to the parent only, via emailRecipient');
+                assert(once.indexOf('claimDecision(') < once.indexOf('sendBrevoEmail('),
+                    'sendEmailOnce must claim before sending');
+
+                const recorder = src.slice(src.indexOf('async function recordVerifiedPayment'), src.indexOf('exports.verifyPaystackPayment'));
+                assert(recorder.includes('paymentDetailsFromPaystack(paymentData)'),
+                    'recordVerifiedPayment must keep the invoice details (never the authorization code) via paymentDetailsFromPaystack');
+            }
+        );
+
         // ════════════════════════════════════════════════════════════════════════
         // PAYMENTS ARE RECORDED BY THE SERVER ONLY
         // firestore.rules stops students writing payment fields, so the browser

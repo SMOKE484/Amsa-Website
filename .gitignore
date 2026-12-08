@@ -71,3 +71,5 @@ node_modules/
 CLAUDE.md
 BUGS_TO_FIX.md
 HANDOFF.md
+# Mr Masase's signature for invoice PDFs: deployed with the functions, never committed
+functions/assets/private/

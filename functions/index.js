@@ -1,5 +1,6 @@
 const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
+const { onDocumentCreated, onDocumentUpdated } = require("firebase-functions/v2/firestore");
 const { defineSecret } = require("firebase-functions/params");
 const admin = require("firebase-admin");
 const axios = require("axios");
@@ -11,10 +12,24 @@ const {
 } = require("./paymentRules");
 const { planReEnrolment } = require("./enrolmentRules");
 const { isValidPaystackSignature, isValidReference, webhookPaymentToRecord } = require("./webhookRules");
+const {
+    buildInvoice, formatInvoiceNumber, invoiceFileName, invoiceYear, paymentDetailsFromPaystack,
+} = require("./invoiceRules");
+const { renderInvoicePdf, loadInvoiceAssets } = require("./invoicePdf");
+const {
+    AUTO_BILLING_LIVE, paymentEmailEvent, approvalEmailEvent, emailRecipient, claimDecision, sendFailureAction,
+    buildPaymentEmail, buildApprovalEmail,
+} = require("./emailRules");
+const { sendBrevoEmail } = require("./brevo");
 
 admin.initializeApp();
 
 const paystackSecret = defineSecret("PAYSTACK_SECRET");
+// Brevo transactional email API key (auto-billing step 2). Set it with
+// firebase functions:secrets:set BREVO_API_KEY -- never in the code or chat.
+const brevoApiKey = defineSecret("BREVO_API_KEY");
+// Logo + fonts for the invoice PDF, read once per instance.
+const INVOICE_ASSETS = loadInvoiceAssets();
 
 // Kept as a second, small copy rather than importing applicationScripts/utilities.js:
 // that module is browser-only (no build step shares code between client and functions/).
@@ -126,8 +141,12 @@ async function recordVerifiedPayment(reference, userId) {
                 reference,
                 userId,
                 paymentType: metadata.payment_type || null,
+                paymentMonth: typeof metadata.payment_month === "string" ? metadata.payment_month : null,
                 amount: paymentData.amount,
                 currency: paymentData.currency || null,
+                // For the invoice: channel, card brand + last 4, paid time.
+                // Never the reusable authorization code.
+                ...paymentDetailsFromPaystack(paymentData),
                 verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
             };
 
@@ -229,6 +248,131 @@ exports.paystackWebhook = onRequest(
             console.error(`Paystack webhook ${target.reference} failed (${error.code || "error"}):`, error.message);
             res.status(retry ? 500 : 200).send(retry ? "Retry" : "Not recorded");
         }
+    }
+);
+
+// Sends one parent email for `target` (from paymentEmailEvent or
+// approvalEmailEvent in emailRules.js) at most once: email_log/{eventId} is
+// claimed in a transaction first (claimDecision), and the invoice number is
+// taken from invoice_counters/{year} in that same transaction and kept on the
+// payment_verifications document, so a retry reuses it. Brevo busy or down:
+// the claim is released and the error re-thrown so the trigger retries.
+// Brevo refusing the request for good: recorded as failed, not retried.
+// email_log holds no personal data (no address, no names).
+async function sendEmailOnce(target, reference) {
+    const db = admin.firestore();
+    const serverTime = admin.firestore.FieldValue.serverTimestamp();
+    const logRef = db.collection("email_log").doc(target.eventId);
+    const appRef = db.collection("applications").doc(target.uid);
+    const verificationRef = reference ? db.collection("payment_verifications").doc(reference) : null;
+    const nowMs = Date.now();
+    const logBase = { kind: target.kind, uid: target.uid, reference: reference || null };
+
+    const claim = await db.runTransaction(async (tx) => {
+        const logSnap = await tx.get(logRef);
+        if (claimDecision(logSnap.exists ? logSnap.data() : null, nowMs) !== "claim") return null;
+        const appSnap = await tx.get(appRef);
+        const verificationSnap = verificationRef ? await tx.get(verificationRef) : null;
+        const application = appSnap.exists ? appSnap.data() : null;
+        const verification = verificationSnap && verificationSnap.exists ? verificationSnap.data() : null;
+
+        let skip = null;
+        if (!application) skip = "no_application";
+        else if (!emailRecipient(application)) skip = "no_parent_email";
+        else if (target.kind === "application_approved" && application.status !== "approved") skip = "no_longer_approved";
+        else if (target.withInvoice && !verification) skip = "no_payment_record";
+        if (skip) {
+            tx.set(logRef, { ...logBase, status: "skipped", reason: skip, finishedAt: serverTime });
+            return { skip };
+        }
+
+        let invoiceNumber = (verification && verification.invoiceNumber) || null;
+        if (target.withInvoice && !invoiceNumber) {
+            const year = invoiceYear(verification, application);
+            const counterRef = db.collection("invoice_counters").doc(String(year));
+            const counterSnap = await tx.get(counterRef);
+            const last = counterSnap.exists && Number.isInteger(counterSnap.data().last) ? counterSnap.data().last : 0;
+            invoiceNumber = formatInvoiceNumber(year, last + 1);
+            tx.set(counterRef, { last: last + 1, updatedAt: serverTime }, { merge: true });
+            tx.update(verificationRef, { invoiceNumber });
+        }
+        tx.set(logRef, { ...logBase, status: "sending", invoiceNumber, claimedAtMs: nowMs, claimedAt: serverTime });
+        return { application, verification, invoiceNumber };
+    });
+
+    if (!claim) return;
+    if (claim.skip) {
+        console.log(`Email ${target.eventId} (${target.kind}) skipped: ${claim.skip}`);
+        return;
+    }
+    const finish = (fields) => logRef.set({ ...fields, finishedAt: admin.firestore.FieldValue.serverTimestamp() }, { merge: true });
+
+    let message;
+    try {
+        const to = emailRecipient(claim.application);
+        if (target.withInvoice) {
+            const invoice = buildInvoice({
+                verification: claim.verification, application: claim.application, invoiceNumber: claim.invoiceNumber,
+            });
+            const pdf = await renderInvoicePdf(invoice, INVOICE_ASSETS, { autoBilling: AUTO_BILLING_LIVE });
+            message = {
+                ...buildPaymentEmail(target.kind, claim.application, invoice),
+                to, tag: target.kind,
+                attachments: [{ name: invoiceFileName(claim.invoiceNumber), bytes: pdf }],
+            };
+        } else {
+            message = { ...buildApprovalEmail(claim.application), to, tag: target.kind };
+        }
+    } catch (err) {
+        // A bug, not a Brevo problem: retrying won't help.
+        console.error(`Email ${target.eventId} (${target.kind}) could not be built:`, err.message);
+        await finish({ status: "failed", reason: "build_error" });
+        return;
+    }
+
+    try {
+        const messageId = await sendBrevoEmail(brevoApiKey.value(), message);
+        await finish({ status: "sent", messageId });
+        console.log(`Email ${target.eventId} (${target.kind}) sent`);
+    } catch (err) {
+        // Log the status and Brevo's code only: its message can quote the address.
+        const detail = `HTTP ${err.status || "none"}${err.code ? `, ${err.code}` : ""}`;
+        if (sendFailureAction(err) === "give_up") {
+            console.error(`Email ${target.eventId} (${target.kind}) refused by Brevo (${detail}); not retried`);
+            await finish({ status: "failed", reason: "brevo_rejected", httpStatus: err.status || null, brevoCode: err.code || null });
+            return;
+        }
+        console.warn(`Email ${target.eventId} (${target.kind}) failed (${detail}); will retry`);
+        await logRef.delete();
+        throw new Error(`Email ${target.eventId} not sent yet (${detail})`);
+    }
+}
+
+// Parent email when a payment is recorded (registration fee -> "application
+// received"; tuition, upfront, re-registration -> "payment received"), each
+// with its invoice PDF attached. payment_verifications is written once per
+// payment by recordVerifiedPayment, whether the popup or the webhook got there
+// first; rejected payments send nothing (an admin follows those up).
+exports.emailOnPaymentRecorded = onDocumentCreated(
+    { document: "payment_verifications/{reference}", secrets: [brevoApiKey], retry: true },
+    async (event) => {
+        const reference = event.params.reference;
+        const target = paymentEmailEvent(reference, event.data ? event.data.data() : null);
+        if (!target) return;
+        await sendEmailOnce(target, reference);
+    }
+);
+
+// Parent email when an application is approved after review (once per
+// enrolment year; not when a deregistered learner re-registers).
+exports.emailOnApproval = onDocumentUpdated(
+    { document: "applications/{uid}", secrets: [brevoApiKey], retry: true },
+    async (event) => {
+        const before = event.data && event.data.before.exists ? event.data.before.data() : null;
+        const after = event.data && event.data.after.exists ? event.data.after.data() : null;
+        const target = approvalEmailEvent(event.params.uid, before, after);
+        if (!target) return;
+        await sendEmailOnce(target, null);
     }
 );
 
