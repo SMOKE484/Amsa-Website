@@ -168,6 +168,7 @@
                                     <option value="under-review">Under Review</option>
                                     <option value="approved">Approved</option>
                                     <option value="rejected">Rejected</option>
+                                    <option value="deregistered">Deregistered</option>
                                 </select>
                                 <select id="gradeFilter">
                                     <option value="all">All Grades</option>
@@ -298,8 +299,12 @@
                                     <option value="under-review">Under Review</option>
                                     <option value="approved">Approved</option>
                                     <option value="rejected">Rejected</option>
+                                    <option value="deregistered">Deregistered</option>
                                 </select>
                                 <button class="btn btn-primary" id="saveStatusBtn">Save Status</button>
+                                <button class="btn btn-outline" id="deregisterBtn" type="button" hidden>
+                                    <i class="fas fa-user-slash" aria-hidden="true"></i> Deregister
+                                </button>
                             </div>
                         </div>
 
@@ -349,6 +354,7 @@
                                     <div class="detail-item">
                                         <label>Payment Status</label>
                                         <p id="detailPaymentStatus">-</p>
+                                        <p id="detailReregistration" hidden></p>
                                     </div>
                                     <div class="detail-item">
                                         <label>Payment Plan</label>

@@ -53,7 +53,10 @@ service cloud.firestore {
               // registration fee R150, so a student must never set it.
               'previousEnrolmentYear', 'reEnrolledAt',
               // Overdue months, flagged by the server (FEES-2027 phase 5).
-              'overdueMonths'];
+              'overdueMonths',
+              // R150 re-registration after deregistration (phase 5b): set only
+              // by verifyPaystackPayment; waivedMonths are never charged.
+              'lastReregistration', 'waivedMonths'];
     }
 
     function isPreSubmission(data) {

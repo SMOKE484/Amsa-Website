@@ -1,7 +1,7 @@
 import { elements } from './constants.js';
 import { showToast } from './utilities.js';
 import { showSection } from './ui.js';
-import { clampSubjectCount, subjectTotalCents, monthlyInstalmentCents, registrationBreakdownCents, upfrontSavingCents, formatRands, scheduleFor, monthLabelToKey, describeSchedule, suggestedFirstMonthCents, FLEXIBLE_MINIMUM_CENTS, flexibleMonthBounds, checkFlexibleAmount, checkFlexibleCents, parseRandsToCents, paidTuitionCents, overdueMonths, formatDueDate, FEES_CENTS } from './feeRules.js';
+import { clampSubjectCount, subjectTotalCents, planTotalCents, waivedKeySet, monthlyInstalmentCents, registrationBreakdownCents, upfrontSavingCents, formatRands, scheduleFor, monthLabelToKey, describeSchedule, suggestedFirstMonthCents, FLEXIBLE_MINIMUM_CENTS, flexibleMonthBounds, checkFlexibleAmount, checkFlexibleCents, parseRandsToCents, paidTuitionCents, overdueMonths, formatDueDate, FEES_CENTS } from './feeRules.js';
 
 // Prices come from feeRules.js, the browser's only fee table (the server
 // re-checks every amount in verifyPaystackPayment).
@@ -297,6 +297,12 @@ async function handlePaystackCallback(response, applicationData, paymentType) {
                     }
                 }, 2000);
                 
+            } else if (paymentType === 'reregistration') {
+                // verifyPaystackPayment has set status back to 'approved'.
+                showToast('Welcome back! You are re-registered. Your tuition months are on your dashboard.', 'success');
+                setTimeout(() => {
+                    if (window.loadDashboardData) window.loadDashboardData(applicationData.id);
+                }, 2000);
             } else {
                 // verifyPaystackPayment has already marked the student fully paid server-side.
                 showToast('Subject fees paid successfully! Your enrollment is complete.', 'success');
@@ -370,6 +376,68 @@ async function verifyPaystackPayment(reference) {
     // Every attempt failed to even reach our server — we cannot tell whether Paystack's charge
     // succeeded. Distinct from a server-confirmed decline; callers must not treat this as "safe to retry".
     return { success: false, verificationErrored: true };
+}
+
+// The R150 re-registration fee for a learner deregistered for non-payment
+// (FEES-2027 phase 5b). Same guards as every other payment: one popup at a
+// time (the lock is taken before the first await, so a double tap can't open
+// two), a fresh status check before Paystack opens, and the server decides
+// what the payment does (verifyPaystackPayment, payment_type
+// reregistration_fee). Returns true when the Paystack popup opened.
+export async function initiateReregistrationPayment(applicationData) {
+    if (paymentState.isProcessing) {
+        showToast('A payment is already being processed. Please wait.', 'warning');
+        return false;
+    }
+    paymentState.isProcessing = true;
+    try {
+        const appRef = window.firebaseDoc(window.firebaseDb, 'applications', applicationData.id);
+        const freshDoc = await window.firebaseGetDoc(appRef);
+        if (!freshDoc.exists() || freshDoc.data().status !== 'deregistered') {
+            paymentState.isProcessing = false;
+            showToast('You are already re-registered. Loading your dashboard...', 'info');
+            if (window.loadDashboardData) window.loadDashboardData(applicationData.id);
+            return false;
+        }
+
+        const amount = FEES_CENTS.registration.reregistration;
+        const paymentData = {
+            key: 'pk_live_fc691ef3afbc4a51b790b602bbe80bb2510d49e4',
+            email: applicationData.email,
+            amount,
+            currency: 'ZAR',
+            ref: `REREGISTRATION_${applicationData.id}_${Date.now()}`,
+            metadata: {
+                application_id: applicationData.id,
+                payment_type: 'reregistration_fee',
+                custom_fields: [
+                    { display_name: 'Fee', variable_name: 'fee', value: `Re-registration ${formatRands(amount)}` },
+                    { display_name: 'Application ID', variable_name: 'application_id', value: applicationData.id },
+                ],
+            },
+            callback: function(response) {
+                handlePaystackCallback(response, applicationData, 'reregistration');
+            },
+            onClose: function() {
+                paymentState.isProcessing = false;
+                showPaymentLoading(false);
+                showToast('Re-registration payment cancelled. Nothing was charged; you can pay when you are ready.', 'info');
+            },
+        };
+        validatePaymentData(paymentData);
+        if (typeof PaystackPop === 'undefined') {
+            throw new Error('The payment service did not load. Please check your connection and refresh the page.');
+        }
+        showPaymentLoading(true);
+        PaystackPop.setup(paymentData).openIframe();
+        return true;
+    } catch (error) {
+        console.error('Re-registration payment could not start:', error);
+        paymentState.isProcessing = false;
+        showPaymentLoading(false);
+        showToast('We could not open the payment window. Nothing was charged. Please check your connection and try again.', 'error');
+        return false;
+    }
 }
 
 // Debug function for monthly payments
@@ -450,12 +518,16 @@ export async function initiateTuitionPayment(applicationData, paymentPlan, month
             const current = { ...applicationData, ...freshData };
             const schedule = scheduleFor(current, paymentPlan);
             if (schedule.length === 0) throw new Error(PLAN_UNAVAILABLE_MESSAGE);
+            const waived = waivedKeySet(current, schedule);
             const scheduled = month
                 ? schedule.find(m => m.key === monthLabelToKey(month))
-                : schedule.find(m => !checkIfMonthIsPaid(current, m.label));
+                : schedule.find(m => !checkIfMonthIsPaid(current, m.label) && !waived.has(m.key));
             if (!scheduled) throw new Error(month
                 ? `${month} isn't part of your payment schedule. Please refresh the page.`
                 : 'Every month of your plan is already paid.');
+            if (waived.has(scheduled.key)) {
+                throw new Error(`${scheduled.label} was waived when you re-registered, so there is nothing to pay for it.`);
+            }
             if (paymentPlan === 'sixMonths') {
                 // Flexible: check the chosen amount against the fresh record
                 // (another tab may have paid since this page loaded).
@@ -948,7 +1020,12 @@ export function generateMonthlyPayments(applicationData, paymentPlan, now = new 
 
     const monthlyCalculation = calculateMonthlyAmount(subjectCount, paymentPlan);
     const monthsCount = paymentPlan === 'sixMonths' ? 6 : 10;
+    // Months waived on re-registration are never shown to the learner.
+    const waived = waivedKeySet(applicationData, schedule);
+    const shown = schedule.filter((m) => !waived.has(m.key));
+    const first = shown[0] || schedule[0];
     const last = schedule[schedule.length - 1];
+    const totalCents = planTotalCents(applicationData, paymentPlan);
 
     const header = document.createElement('h4');
     header.textContent = `${monthsCount}-Month Payment Plan`;
@@ -959,7 +1036,7 @@ export function generateMonthlyPayments(applicationData, paymentPlan, now = new 
     const description = document.createElement('p');
     description.textContent = schedule.length === 1
         ? `Your plan is paid in ${last.label}: all ${last.instalments} instalments of R${monthlyCalculation.monthlyDisplayAmount}, because the academy closes in November.`
-        : `Pay R${monthlyCalculation.monthlyDisplayAmount} per month from ${schedule[0].label} to ${last.label}.`
+        : `Pay R${monthlyCalculation.monthlyDisplayAmount} per month from ${first.label} to ${last.label}.`
             + (last.instalments > 1 ? ` ${last.label} covers ${last.instalments} instalments, because the academy closes in November.` : '')
             + ' Click "Pay Now" for each month when you\'re ready to pay.';
     description.style.marginBottom = '20px';
@@ -974,6 +1051,7 @@ export function generateMonthlyPayments(applicationData, paymentPlan, now = new 
         const firstInstalment = instalmentNumber + 1;
         instalmentNumber += month.instalments;
         const amount = formatRands(monthlyCalculation.monthlyAmount * month.instalments);
+        if (waived.has(month.key)) return;
         const coverage = month.instalments > 1
             ? `Payments ${firstInstalment}–${instalmentNumber} of ${monthsCount} (${month.instalments} instalments)`
             : `Payment ${firstInstalment} of ${monthsCount}`;
@@ -1008,8 +1086,8 @@ export function generateMonthlyPayments(applicationData, paymentPlan, now = new 
     totalSection.style.borderRadius = '8px';
     totalSection.style.textAlign = 'center';
     totalSection.innerHTML = `
-        <strong>Total Amount: R${monthlyCalculation.totalDisplayAmount}</strong><br>
-        <small>${monthsCount} instalments of R${monthlyCalculation.monthlyDisplayAmount}</small>
+        <strong>Total Amount: ${formatRands(totalCents)}</strong><br>
+        <small>${waived.size > 0 ? `Instalments of R${monthlyCalculation.monthlyDisplayAmount}` : `${monthsCount} instalments of R${monthlyCalculation.monthlyDisplayAmount}`}</small>
     `;
     monthlyPaymentsContainer.appendChild(totalSection);
     renderPaymentTerms(monthlyPaymentsContainer);
@@ -1022,11 +1100,14 @@ const monthInputId = (label) => `amount-${monthLabelToKey(label)}`;
 // stays disabled until the amount is valid (data-blocked when nothing is due, so ui.js keeps it disabled). The last month is
 // fixed at the balance. The server re-checks every bound.
 function renderFlexibleMonths(container, applicationData, schedule, overdueKeys = new Set()) {
-    const subjectCount = applicationData.selectedSubjects?.length || 0;
-    const totalCents = subjectTotalCents(subjectCount, 'sixMonths');
+    // Months waived on re-registration are never shown; the bounds still get
+    // the whole schedule, which is what the server checks against.
+    const waived = waivedKeySet(applicationData, schedule);
+    const shown = schedule.filter((m) => !waived.has(m.key));
+    const totalCents = planTotalCents(applicationData, 'sixMonths');
     const paidCents = paidTuitionCents(applicationData);
     const balanceCents = Math.max(totalCents - paidCents, 0);
-    const last = schedule[schedule.length - 1];
+    const last = shown[shown.length - 1] || schedule[schedule.length - 1];
 
     const header = document.createElement('h4');
     header.textContent = '6-Month Flexible Plan';
@@ -1037,7 +1118,7 @@ function renderFlexibleMonths(container, applicationData, schedule, overdueKeys 
     const description = document.createElement('p');
     description.textContent = balanceCents === 0
         ? 'Nothing left to pay: your 6-month plan is fully paid. Thank you!'
-        : `${describeSchedule(schedule, 'sixMonths')} Remaining balance: ${formatRands(balanceCents)}.`;
+        : `${describeSchedule(shown, 'sixMonths')} Remaining balance: ${formatRands(balanceCents)}.`;
     description.style.marginBottom = '20px';
     description.style.color = '#666';
     container.appendChild(description);
@@ -1045,7 +1126,7 @@ function renderFlexibleMonths(container, applicationData, schedule, overdueKeys 
     const monthsList = document.createElement('div');
     monthsList.className = 'monthly-payments-list';
 
-    schedule.forEach((month) => {
+    shown.forEach((month) => {
         const payment = (applicationData.payments || {})[month.key];
         const isPaid = Boolean(payment && payment.paid === true);
         const bounds = isPaid ? null : flexibleMonthBounds(applicationData, schedule, month.key);

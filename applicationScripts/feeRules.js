@@ -172,8 +172,39 @@ export function paidTuitionCents(application) {
     return total;
 }
 
+// The months of `schedule` waived when the learner re-registered (the
+// server-owned waivedMonths), as a Set of keys. Waived months are never shown
+// to the learner, charged or flagged as overdue.
+export function waivedKeySet(application, schedule) {
+    const list = application && application.waivedMonths;
+    if (!Array.isArray(list)) return new Set();
+    const keys = new Set(schedule.map((m) => m.key));
+    return new Set(list.filter((k) => typeof k === 'string' && keys.has(k)));
+}
+
+// A 6- or 10-month plan's price for `schedule`, less one even instalment per
+// waived instalment, never less than what's already been paid.
+function planTotalForSchedule(application, paymentPlan, schedule) {
+    const total = subjectTotalCents(subjectCountOf(application), paymentPlan);
+    const waived = waivedKeySet(application, schedule);
+    if (waived.size === 0) return total;
+    const instalment = monthlyInstalmentCents(subjectCountOf(application), paymentPlan);
+    let off = 0;
+    for (const m of schedule) if (waived.has(m.key)) off += m.instalments * instalment;
+    return Math.max(total - off, paidTuitionCents(application));
+}
+
+// What this learner's plan costs, in cents, after any months waived on
+// re-registration. Twin of planTotalCents in functions/paymentRules.js.
+export function planTotalCents(application, paymentPlan) {
+    const total = subjectTotalCents(subjectCountOf(application), paymentPlan);
+    if (!PLAN_MONTHS[paymentPlan] || !application || !sastDate(application.paymentStartDate)) return total;
+    const schedule = getScheduledMonthKeys(application.paymentStartDate, paymentPlan, application.enrolmentYear);
+    return planTotalForSchedule(application, paymentPlan, schedule);
+}
+
 // The flexible 6-month plan's limits for one unpaid month of `schedule`, or
-// null if the month isn't in it or is already paid. Twin of
+// null if the month isn't in it, is already paid or was waived. Twin of
 // flexibleMonthBounds in functions/paymentRules.js (parity-tested); the
 // server re-checks every payment against its own copy.
 export function flexibleMonthBounds(application, schedule, monthKey) {
@@ -182,12 +213,15 @@ export function flexibleMonthBounds(application, schedule, monthKey) {
     const payments = (application && application.payments) || {};
     const isPaid = (key) => Boolean(payments[key] && payments[key].paid === true);
     if (isPaid(monthKey)) return null;
+    const waived = waivedKeySet(application, schedule);
+    if (waived.has(monthKey)) return null;
+    const active = schedule.filter((m) => !waived.has(m.key));
 
-    const totalCents = subjectTotalCents(subjectCountOf(application), 'sixMonths');
+    const totalCents = planTotalForSchedule(application, 'sixMonths', schedule);
     const paidCents = paidTuitionCents(application);
     const balanceCents = Math.max(totalCents - paidCents, 0);
-    const isLast = index === schedule.length - 1;
-    const unpaidMonths = schedule.filter((m) => !isPaid(m.key)).length;
+    const isLast = active[active.length - 1].key === monthKey;
+    const unpaidMonths = active.filter((m) => !isPaid(m.key)).length;
     const minCents = isLast ? balanceCents : Math.min(FLEXIBLE_MINIMUM_CENTS, balanceCents);
     const maxCents = balanceCents;
     const even = Math.ceil(balanceCents / unpaidMonths);
@@ -200,7 +234,8 @@ export function flexibleMonthBounds(application, schedule, monthKey) {
 export function suggestedFirstMonthCents(application, now = new Date()) {
     const schedule = scheduleFor(application, 'sixMonths', now);
     const payments = (application && application.payments) || {};
-    const month = schedule.find((m) => !(payments[m.key] && payments[m.key].paid === true));
+    const waived = waivedKeySet(application, schedule);
+    const month = schedule.find((m) => !(payments[m.key] && payments[m.key].paid === true) && !waived.has(m.key));
     return month ? flexibleMonthBounds(application, schedule, month.key).suggestedCents : null;
 }
 
@@ -241,11 +276,12 @@ export function checkFlexibleCents(cents, bounds) {
 
 // Total / paid / balance / last payment for the student's chosen plan, in
 // cents, or null when no plan is chosen. The total is today's price for the
-// plan (what the server enforces), not the stored tuitionAmount.
+// plan (what the server enforces) less any months waived on re-registration,
+// not the stored tuitionAmount.
 export function tuitionSummary(application) {
     const plan = application && application.paymentPlan;
     if (!plan || !FEES_CENTS.subjects[1][plan]) return null;
-    const totalCents = subjectTotalCents(subjectCountOf(application), plan);
+    const totalCents = planTotalCents(application, plan);
     const fullyPaid = application.tuitionPaid === true || application.paymentStatus === 'fully_paid';
     const paidCents = fullyPaid ? Math.max(paidTuitionCents(application), totalCents) : paidTuitionCents(application);
     let lastPaymentDate = application.lastPaymentDate || null;
@@ -286,7 +322,9 @@ function dayNumber(year, month, day) {
  * The scheduled months of an approved 6- or 10-month plan that weren't paid
  * by the end of the 5th (South African time), as [{key, label, dueDate}];
  * dueDate is the last day to pay ("2027-04-05"). A month whose plan was
- * chosen after its 5th is due DAYS_TO_PAY_AFTER_JOINING days later instead.
+ * chosen after its 5th is due DAYS_TO_PAY_AFTER_JOINING days later instead,
+ * and so is the month a learner re-registers in (lastReregistration.paidAt).
+ * Months waived on re-registration are never overdue.
  * Twin of overdueMonths in functions/paymentRules.js (parity-tested).
  */
 export function overdueMonths(application, nowIso = new Date().toISOString()) {
@@ -301,15 +339,18 @@ export function overdueMonths(application, nowIso = new Date().toISOString()) {
     const schedule = getScheduledMonthKeys(application.paymentStartDate, plan, application.enrolmentYear);
     const payments = application.payments || {};
     const isPaid = (key) => Boolean(payments[key] && payments[key].paid === true);
-    if (plan === 'sixMonths' && paidTuitionCents(application) >= subjectTotalCents(subjectCountOf(application), plan)) {
+    if (plan === 'sixMonths' && paidTuitionCents(application) >= planTotalForSchedule(application, plan, schedule)) {
         return [];
     }
+    const waived = waivedKeySet(application, schedule);
     const joinedDay = dayNumber(start.year, start.month, start.day) + DAYS_TO_PAY_AFTER_JOINING;
+    const rereg = sastDate(application.lastReregistration && application.lastReregistration.paidAt);
+    const reregDay = rereg ? dayNumber(rereg.year, rereg.month, rereg.day) + DAYS_TO_PAY_AFTER_JOINING : joinedDay;
     const overdue = [];
     for (const m of schedule) {
-        if (isPaid(m.key)) continue;
+        if (isPaid(m.key) || waived.has(m.key)) continue;
         const [name, year] = m.key.split('_');
-        const lastDay = Math.max(dayNumber(Number(year), MONTH_NAMES.indexOf(name), LAST_DAY_TO_PAY), joinedDay);
+        const lastDay = Math.max(dayNumber(Number(year), MONTH_NAMES.indexOf(name), LAST_DAY_TO_PAY), joinedDay, reregDay);
         const overdueFrom = (lastDay + 1) * 86400000 - 2 * 3600000; // midnight SAST (UTC+2)
         if (now >= overdueFrom) {
             overdue.push({ key: m.key, label: m.label, dueDate: new Date(lastDay * 86400000).toISOString().slice(0, 10) });

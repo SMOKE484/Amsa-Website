@@ -193,4 +193,41 @@ describe("browser feeRules.js matches the server's paymentRules.js", () => {
         assert.deepEqual(browser.overdueMonths(null, nows[0]), []);
         assert.ok(checked > 3000);
     });
+
+    test("same waived months: plan total, 6-month bounds and overdue months after re-registering", () => {
+        const waivedLists = [undefined, null, "march_2027", [], ["march_2027"], ["february_2027", "march_2027", "april_2027"],
+            ["january_2027", "february_2027", "march_2027", "april_2027", "may_2027"], [7, "december_2030"]];
+        const reregs = [undefined, null, { paidAt: "garbage" }, { paidAt: "2027-05-20T08:00:00.000Z" },
+            { paidAt: "2027-04-30T22:30:00.000Z" }];
+        const nows = ["2027-05-24T08:00:00.000Z", "2027-05-25T22:00:00.000Z", "2027-07-10T08:00:00.000Z"];
+        let checked = 0;
+        for (const paymentPlan of ["sixMonths", "tenMonths", "upfront"]) {
+            for (const paymentStartDate of ["2027-01-03T08:00:00.000Z", "2027-02-20T08:00:00.000Z", "garbage", undefined]) {
+                for (const payments of [{}, { january_2027: { paid: true, amount: 250 } },
+                    { january_2027: { paid: true, amount: 4000 } }]) {
+                    for (const waivedMonths of waivedLists) {
+                        for (const lastReregistration of reregs) {
+                            const app = { status: "approved", paymentStatus: "application_paid", paymentPlan,
+                                paymentStartDate, enrolmentYear: 2027, payments, waivedMonths, lastReregistration,
+                                selectedSubjects: ["a", "b", "c", "d"] };
+                            const label = JSON.stringify(app);
+                            assert.equal(browser.planTotalCents(app, paymentPlan), server.planTotalCents(app, paymentPlan), label);
+                            if (paymentPlan === "sixMonths" && paymentStartDate && paymentStartDate !== "garbage") {
+                                const schedule = server.getScheduledMonthKeys(paymentStartDate, paymentPlan, 2027);
+                                for (const month of schedule) {
+                                    assert.deepEqual(browser.flexibleMonthBounds(app, schedule, month.key),
+                                        server.flexibleMonthBounds(app, schedule, month.key), `${label} ${month.key}`);
+                                }
+                            }
+                            for (const now of nows) {
+                                assert.deepEqual(browser.overdueMonths(app, now), server.overdueMonths(app, now), `${label} ${now}`);
+                                checked++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert.ok(checked > 1000);
+    });
 });

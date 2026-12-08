@@ -169,6 +169,8 @@ document.addEventListener('DOMContentLoaded', () => {
         paymentSearchTimeout = setTimeout(renderPayments, 300);
     });
     saveStatusBtn.addEventListener('click', updateApplicationStatus);
+    const deregisterBtn = document.getElementById('deregisterBtn');
+    if (deregisterBtn) deregisterBtn.addEventListener('click', deregisterCurrentLearner);
     downloadApplicationBtn.addEventListener('click', downloadApplicationPDF);
     prevPageBtn.addEventListener('click', goToPrevPage);
     nextPageBtn.addEventListener('click', goToNextPage);
@@ -597,7 +599,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         app.payments = extractPayments(data);
                         const subjectCount = app.selectedSubjects ? app.selectedSubjects.length : 0;
                         const paymentPlan = app.paymentPlan || 'upfront';
-                        const totalAmount = calculateTotalAmount(subjectCount, paymentPlan);
+                        const totalAmount = calculateTotalAmount(subjectCount, paymentPlan, app);
                         app.calculatedAmountPaid = calculateAmountPaid(app, totalAmount);
                         
                         return app;
@@ -694,7 +696,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 app.payments = extractPayments(data);
                 const subjectCount = app.selectedSubjects ? app.selectedSubjects.length : 0;
                 const paymentPlan = app.paymentPlan || 'upfront';
-                const totalAmount = calculateTotalAmount(subjectCount, paymentPlan);
+                const totalAmount = calculateTotalAmount(subjectCount, paymentPlan, app);
                 app.calculatedAmountPaid = calculateAmountPaid(app, totalAmount);
                 
                 return app;
@@ -1013,7 +1015,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Calculate amount paid
         const subjectCount = app.selectedSubjects ? app.selectedSubjects.length : 0;
         const paymentPlan = app.paymentPlan || 'upfront';
-        const totalAmount = calculateTotalAmount(subjectCount, paymentPlan);
+        const totalAmount = calculateTotalAmount(subjectCount, paymentPlan, app);
         app.calculatedAmountPaid = calculateAmountPaid(app, totalAmount);
         
         return app;
@@ -1069,7 +1071,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // Payment info
         const subjectCount = currentApplication.selectedSubjects ? currentApplication.selectedSubjects.length : 0;
         const paymentPlan = currentApplication.paymentPlan || 'upfront';
-        const totalAmount = calculateTotalAmount(subjectCount, paymentPlan);
+        const totalAmount = calculateTotalAmount(subjectCount, paymentPlan, currentApplication);
         const amountPaid = currentApplication.calculatedAmountPaid || calculateAmountPaid(currentApplication, totalAmount);
         const balance = totalAmount - amountPaid;
 
@@ -1128,6 +1130,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Status select
         document.getElementById('statusChangeSelect').value = currentApplication.status || STATUS.SUBMITTED;
+        // Deregister (FEES-2027 phase 5b): approved learners who still owe tuition.
+        const deregBtn = document.getElementById('deregisterBtn');
+        if (deregBtn) deregBtn.hidden = !(overdue && overdue.canDeregister(currentApplication));
+        const reregLine = document.getElementById('detailReregistration');
+        if (reregLine) {
+            const summary = overdue ? overdue.reregistrationSummary(currentApplication) : null;
+            reregLine.textContent = summary || '';
+            reregLine.hidden = !summary;
+        }
 
         // Payment history and schedule
         renderEnhancedPaymentHistory(currentApplication, totalAmount, amountPaid, balance);
@@ -1192,7 +1203,7 @@ document.addEventListener('DOMContentLoaded', () => {
         paymentApplications.forEach(app => {
             const subjectCount = app.selectedSubjects ? app.selectedSubjects.length : 0;
             const paymentPlan = app.paymentPlan || 'upfront';
-            const totalAmount = calculateTotalAmount(subjectCount, paymentPlan);
+            const totalAmount = calculateTotalAmount(subjectCount, paymentPlan, app);
             
             // Use the pre-calculated amount paid that was calculated when loading applications
             const amountPaid = app.calculatedAmountPaid || 0;
@@ -1273,9 +1284,13 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     
     // Total tuition in rands.
-    function calculateTotalAmount(subjectCount, paymentPlan) {
+    // With the application, months waived on re-registration are taken off
+    // (feeRules.planTotalCents, the server's twin).
+    function calculateTotalAmount(subjectCount, paymentPlan, app = null) {
         if (subjectCount === 0 || !feeRules) return 0;
-        const cents = feeRules.subjectTotalCents(subjectCount, paymentPlan);
+        const cents = app
+            ? feeRules.planTotalCents({ ...app, paymentPlan }, paymentPlan)
+            : feeRules.subjectTotalCents(subjectCount, paymentPlan);
         if (!cents) {
              console.warn(`Missing fee structure for count: ${subjectCount}, plan: ${paymentPlan}`);
              return 0;
@@ -1550,9 +1565,28 @@ document.addEventListener('DOMContentLoaded', () => {
                 (paymentPlan === 'sixMonths' ? ' · Flexible plan: from R250 a month, the last month clears the balance' : '');
             monthlyPaymentGrid.appendChild(summaryEl);
 
+            // Months waived on re-registration: shown to admins (labelled,
+            // nothing to mark as paid), never to the learner.
+            const waived = feeRules.waivedKeySet(app, schedule);
+
             schedule.forEach((month) => {
                 const monthName = month.label;
                 const monthKey = month.key;
+                if (waived.has(monthKey) && !(app.payments && app.payments[monthKey] && app.payments[monthKey].paid === true)) {
+                    const waivedCard = document.createElement('div');
+                    waivedCard.className = 'monthly-payment-card waived';
+                    waivedCard.innerHTML = `
+                        <div class="payment-month-header">
+                            <h4>${sanitizeHtml(monthName)}</h4>
+                            <span class="payment-status-badge">Waived (re-registration)</span>
+                        </div>
+                        <div class="payment-month-details">
+                            <div class="payment-expected">Not charged: waived when the learner paid the re-registration fee</div>
+                        </div>
+                    `;
+                    monthlyPaymentGrid.appendChild(waivedCard);
+                    return;
+                }
 
                 let payment = null;
                 if (app.payments && typeof app.payments === 'object') {
@@ -1917,7 +1951,28 @@ document.addEventListener('DOMContentLoaded', () => {
         if (!confirm(`Are you sure you want to change the status to ${newStatus}?`)) {
             return;
         }
-        
+        await applyStatusChange(newStatus);
+    }
+
+    // Deregister: never automatic (owner, 2026-12-08). The confirmation names
+    // the overdue months and the R150 re-registration fee; the learner pays
+    // it from their dashboard (verifyPaystackPayment approves them again).
+    async function deregisterCurrentLearner() {
+        if (!currentApplication || !checkFirebaseAvailability() || !overdue) return;
+        if (!overdue.canDeregister(currentApplication)) {
+            showToast('Only approved learners who still owe tuition can be deregistered.', 'info');
+            return;
+        }
+        if (!confirm(overdue.deregisterConfirmText(currentApplication))) return;
+        await applyStatusChange('deregistered');
+        statusChangeSelect.value = currentApplication.status || STATUS.SUBMITTED;
+        const deregBtn = document.getElementById('deregisterBtn');
+        if (deregBtn) deregBtn.hidden = !overdue.canDeregister(currentApplication);
+    }
+
+    // Writes a status change with its statusUpdates entry and refreshes the
+    // list and cache. Callers confirm with the admin first.
+    async function applyStatusChange(newStatus) {
         try {
             showLoading(true);
             const { doc, updateDoc, serverTimestamp, arrayUnion } = window.firebase;
@@ -1953,6 +2008,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const appRef = doc(window.firebase.db, "applications", currentApplication.id);
             await updateDoc(appRef, updateData);
             
+            currentApplication.status = newStatus;
             const appIndex = applications.findIndex(app => app.id === currentApplication.id);
             if (appIndex !== -1) {
                 applications[appIndex].status = newStatus;

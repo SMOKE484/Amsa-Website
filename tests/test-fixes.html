@@ -98,8 +98,10 @@
 
     <!-- Dashboard tuition stubs (2027 schedule): plan selector, plan cards
          with their schedule notes, and the monthly payments list. ui.js
-         finds the containers by class, so the stubs carry those classes. -->
-    <div style="display:none">
+         finds the containers by class, so the stubs carry those classes.
+         Off-screen but not display:none, so isShown() can tell what the
+         dashboard showed or hid. -->
+    <div style="position:absolute; left:-10000px; top:0; width:800px">
         <div id="tuitionPaymentNotice"></div>
         <div class="payment-plan-selection">
             <select id="paymentPlanSelect">
@@ -2530,6 +2532,255 @@
                 const page = await fetch('../pages/admin.html').then(r => r.text());
                 assert(page.includes('applicationScripts/historyPanel.js') && page.includes('applicationScripts/enrolmentRules.js'),
                     'admin.html does not load the history panel / enrolment rules');
+            }
+        );
+
+
+        // ─── FEES-2027 phase 5b: deregistration, R150 re-registration, waived months ─
+        // 4 subjects, 10-month plan from January 2027; January and February paid.
+        const deregistered = (overrides = {}) => ({
+            id: 'student1', email: 'jane@example.com', firstName: 'Jane', lastName: 'Doe',
+            status: 'deregistered', paymentStatus: 'application_paid', enrolmentYear: 2027,
+            selectedSubjects: ['Mathematics', 'Physical Sciences', 'Life Sciences', 'Accounting'],
+            paymentPlan: 'tenMonths', paymentStartDate: '2027-01-03T08:00:00.000Z',
+            payments: { january_2027: { paid: true, amount: 480 }, february_2027: { paid: true, amount: 480 } },
+            ...overrides,
+        });
+        // The same learner after paying R150 in May: March and April waived.
+        const reregisteredLearner = (overrides = {}) => deregistered({
+            status: 'approved', waivedMonths: ['march_2027', 'april_2027'],
+            lastReregistration: { amount: 150, reference: 'R', paidAt: '2027-05-20T08:00:00.000Z' },
+            ...overrides,
+        });
+        const notice = () => document.getElementById('tuitionPaymentNotice');
+        const monthButton = (label) => document.querySelector(`#monthlyPayments [data-month="${label}"]`);
+
+        await test(
+            'Deregistration — a deregistered learner is told why, sees no tuition months or plan cards, and can pay R150 to re-register',
+            'live execution',
+            async () => {
+                const { updateDashboardUI } = await import('../applicationScripts/ui.js');
+                updateDashboardUI(deregistered());
+                const text = notice().textContent;
+                assert(isShown(notice()) && /deregistered/i.test(text), `Notice: "${text}"`);
+                assert(/R150\.00/.test(text), `The notice should say re-registration costs R150.00: "${text}"`);
+                const btn = buttonNamed(/re-registration/i, notice());
+                assert(btn && !btn.disabled && /R150\.00/.test(btn.textContent), `Pay button: "${btn && btn.textContent}"`);
+                assert(!isShown(document.getElementById('monthlyPayments')), 'The tuition months should be hidden');
+                assert(!isShown(document.getElementById('planCardsStub')), 'The plan cards should be hidden');
+                assert(!isShown(document.getElementById('paymentSummaryCard')), 'The tuition summary should be hidden');
+                assert(Array.from(document.querySelectorAll('.pay-month-btn, .pay-tuition-btn')).every(b => b.disabled || !isShown(b)),
+                    'No tuition payment button should be usable');
+            }
+        );
+
+        await test(
+            'Re-registration — the button opens Paystack once (double tap) for R150 as a reregistration_fee, and the browser writes nothing',
+            'live execution',
+            async () => {
+                const { updateDashboardUI } = await import('../applicationScripts/ui.js');
+                const doc = deregistered();
+                await withPaymentMocks(doc, { success: true, allPaid: false }, async (m) => {
+                    const realSetup = window.PaystackPop.setup;
+                    let setups = 0;
+                    window.PaystackPop.setup = (cfg) => { setups++; return realSetup(cfg); };
+                    let refreshed = false;
+                    window.loadDashboardData = () => { refreshed = true; };
+                    updateDashboardUI(doc);
+                    const btn = buttonNamed(/re-registration/i, notice());
+                    btn.click();
+                    btn.click();
+                    await new Promise(r => setTimeout(r, 50));
+                    assert(setups === 1, `Paystack popups opened: ${setups}`);
+                    const cfg = m.getConfig();
+                    assert(cfg.amount === 15000 && cfg.currency === 'ZAR', `Amount: ${cfg.amount} ${cfg.currency}`);
+                    assert(cfg.metadata.payment_type === 'reregistration_fee' && cfg.metadata.application_id === 'student1',
+                        `Metadata: ${JSON.stringify(cfg.metadata)}`);
+                    await m.fireCallback({ status: 'success', reference: 'REF_REREG' });
+                    assert(m.writes.length === 0, `Client wrote to Firestore: ${JSON.stringify(m.writes)}`);
+                    assert(/re-registered/i.test(m.toasts()), `Expected a success toast, got: "${m.toasts()}"`);
+                    await new Promise(r => setTimeout(r, 2100));
+                    assert(refreshed, 'The dashboard should reload to show the approved status');
+                });
+            }
+        );
+
+        await test(
+            'Re-registration — a payment the server rejects tells the learner NOT to pay again; closing the popup says nothing was charged',
+            'live execution',
+            async () => {
+                const { initiateReregistrationPayment } = await import('../applicationScripts/payments.js');
+                const doc = deregistered();
+                await withPaymentMocks(doc, { success: false, rejected: true, message: 'The amount paid is less than the amount due.' }, async (m) => {
+                    await initiateReregistrationPayment(doc);
+                    await m.fireCallback({ status: 'success', reference: 'REF_X' });
+                    assert(/do NOT pay again/.test(m.toasts()) && /REF_X/.test(m.toasts()), `Toast: "${m.toasts()}"`);
+                });
+                await withPaymentMocks(doc, { success: true }, async (m) => {
+                    await initiateReregistrationPayment(doc);
+                    m.getConfig().onClose();
+                    assert(/cancel/i.test(m.toasts()) && /re-registration/i.test(m.toasts()), `Toast: "${m.toasts()}"`);
+                    // The lock is released: a second try opens Paystack again.
+                    assert(await initiateReregistrationPayment(doc) === true, 'Could not try again after closing the popup');
+                });
+            }
+        );
+
+        await test(
+            'Re-registration — Paystack does not open if the learner is no longer deregistered (fresh check)',
+            'live execution',
+            async () => {
+                const { initiateReregistrationPayment } = await import('../applicationScripts/payments.js');
+                await withPaymentMocks(reregisteredLearner(), { success: true }, async (m) => {
+                    let refreshed = false;
+                    window.loadDashboardData = () => { refreshed = true; };
+                    const opened = await initiateReregistrationPayment(deregistered());
+                    assert(opened === false && !m.getConfig(), 'Paystack opened for a learner who is not deregistered');
+                    assert(/already/i.test(m.toasts()), `Toast: "${m.toasts()}"`);
+                    assert(refreshed, 'The dashboard should reload');
+                });
+            }
+        );
+
+        await test(
+            'Waived months — 10-month list: waived months are not shown, the total drops, later months are payable',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                generateMonthlyPayments(reregisteredLearner(), 'tenMonths', new Date('2027-05-21T08:00:00.000Z'));
+                assert(!monthButton('March 2027') && !monthButton('April 2027'), 'Waived months should not be listed');
+                assert(monthButton('May 2027') && !monthButton('May 2027').disabled, 'May should be payable');
+                assert(monthButton('January 2027') && monthButton('January 2027').disabled, 'Paid months are still listed as paid');
+                const text = document.getElementById('monthlyPayments').textContent;
+                assert(/R3840\.00/.test(text) && !/R4800\.00/.test(text), `Total should be R3840.00: "${text.replace(/\s+/g, ' ')}"`);
+                assert(!/overdue/i.test(text), 'Nothing should be overdue the day after re-registering');
+            }
+        );
+
+        await test(
+            'Waived months — 6-month list: waived months are not shown, June is the last month and clears the R2500 balance; summary total R3000',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                const { tuitionSummary } = await import('../applicationScripts/feeRules.js');
+                const six = reregisteredLearner({ paymentPlan: 'sixMonths',
+                    payments: { january_2027: { paid: true, amount: 250 }, february_2027: { paid: true, amount: 250 } } });
+                generateMonthlyPayments(six, 'sixMonths', new Date('2027-05-21T08:00:00.000Z'));
+                assert(!monthButton('March 2027') && !monthButton('April 2027'), 'Waived months should not be listed');
+                assert(byLabel('Amount for May 2027').value === '1250.00', `May suggestion: ${byLabel('Amount for May 2027').value}`);
+                const june = byLabel('Amount for June 2027');
+                assert(june && june.readOnly && june.value === '2500.00', `June (last month, clears the balance): ${june && june.value}`);
+                const text = document.getElementById('monthlyPayments').textContent;
+                assert(/R3000\.00/.test(text) && /R2500\.00/.test(text), `Total R3000, balance R2500: "${text.replace(/\s+/g, ' ')}"`);
+                const summary = tuitionSummary(six);
+                assert(summary.totalCents === 300000 && summary.balanceCents === 250000, JSON.stringify(summary));
+            }
+        );
+
+        await test(
+            'Waived months — the 6-month first-month suggestion skips waived months (May, R1250 of the R2500 left)',
+            'live execution',
+            async () => {
+                const { suggestedFirstMonthCents } = await import('../applicationScripts/feeRules.js');
+                const six = reregisteredLearner({ paymentPlan: 'sixMonths',
+                    payments: { january_2027: { paid: true, amount: 250 }, february_2027: { paid: true, amount: 250 } } });
+                const cents = suggestedFirstMonthCents(six, new Date('2027-05-21T08:00:00.000Z'));
+                assert(cents === 125000, `Suggestion: ${cents}`);
+            }
+        );
+
+        await test(
+            'Waived months — paying a waived month never opens Paystack; "first payment" skips them',
+            'live execution',
+            async () => {
+                const { initiateTuitionPayment } = await import('../applicationScripts/payments.js');
+                const doc = reregisteredLearner();
+                await withPaymentMocks(doc, { success: true }, async (m) => {
+                    const opened = await initiateTuitionPayment(doc, 'tenMonths', 'March 2027');
+                    assert(opened === false && !m.getConfig(), 'Paystack opened for a waived month');
+                    assert(/waived/i.test(m.toasts()), `Toast: "${m.toasts()}"`);
+                });
+                await withPaymentMocks(doc, { success: true }, async (m) => {
+                    await initiateTuitionPayment(doc, 'tenMonths', null);
+                    assert(m.getConfig() && m.getConfig().amount === 48000, 'First payment should charge one instalment (May)');
+                });
+            }
+        );
+
+        await test(
+            'Deregistration (admin) — Deregister is offered only for approved learners who are not fully paid',
+            'live execution',
+            async () => {
+                const { canDeregister } = await import('../applicationScripts/adminOverdue.js');
+                const approved = reregisteredLearner({ waivedMonths: undefined, lastReregistration: undefined });
+                assert(canDeregister(approved) === true, 'An approved learner with tuition left can be deregistered');
+                assert(canDeregister({ ...approved, paymentStatus: 'fully_paid' }) === false, 'Not a fully paid learner');
+                assert(canDeregister({ ...approved, tuitionPaid: true }) === false, 'Not a learner whose tuition is paid');
+                for (const status of ['deregistered', 'submitted', 'under-review', 'rejected', 'initiated', undefined]) {
+                    assert(canDeregister({ ...approved, status }) === false, `Not for status ${status}`);
+                }
+                assert(canDeregister(null) === false, 'Not for a missing application');
+            }
+        );
+
+        await test(
+            'Deregistration (admin) — the confirmation names the overdue months and says re-registration costs R150',
+            'live execution',
+            async () => {
+                const { deregisterConfirmText } = await import('../applicationScripts/adminOverdue.js');
+                const approved = deregistered({ status: 'approved' });
+                const text = deregisterConfirmText(approved, new Date('2027-05-20T08:00:00.000Z'));
+                assert(/Jane Doe/.test(text), `Should name the learner: "${text}"`);
+                assert(/March 2027/.test(text) && /April 2027/.test(text) && /May 2027/.test(text), `Overdue months: "${text}"`);
+                assert(/R150\.00/.test(text), `Should say re-registration costs R150.00: "${text}"`);
+                const upToDate = deregisterConfirmText(approved, new Date('2027-03-02T08:00:00.000Z'));
+                assert(/no months are overdue/i.test(upToDate), `Nothing overdue should be said plainly: "${upToDate}"`);
+            }
+        );
+
+        await test(
+            'Re-registration (admin) — the learner\'s record says when they re-registered and which months were waived',
+            'live execution',
+            async () => {
+                const { reregistrationSummary } = await import('../applicationScripts/adminOverdue.js');
+                const text = reregistrationSummary(reregisteredLearner());
+                assert(/20 May 2027/.test(text) && /R150\.00/.test(text) && /\bR\b/.test(text), `Summary: "${text}"`);
+                assert(/March 2027/.test(text) && /April 2027/.test(text), `Waived months: "${text}"`);
+                assert(reregistrationSummary(deregistered()) === null, 'Nothing to say before re-registering');
+                assert(reregistrationSummary(null) === null, 'Nothing for a missing application');
+            }
+        );
+
+        await test(
+            'Deregistration (admin) — the page wires Deregister, the deregistered status, waived months and reduced totals',
+            'source verification (scripts/admin.js is a closure)',
+            async () => {
+                const page = await fetch('../pages/admin.html').then(r => r.text());
+                assert(/id="deregisterBtn"/.test(page), 'No Deregister button on the application page');
+                const selects = page.match(/<select id="(statusFilter|statusChangeSelect)">[\s\S]*?<\/select>/g) || [];
+                assert(selects.length === 2 && selects.every(sel => /value="deregistered"/.test(sel)),
+                    'Both the status filter and the status change list need "Deregistered"');
+                const src = await fetch('../scripts/admin.js').then(r => r.text());
+                assert(/overdue\.canDeregister\(/.test(src) && /overdue\.deregisterConfirmText\(/.test(src), 'Deregister not wired to the helpers');
+                assert(/applyStatusChange\('deregistered'/.test(src), 'Deregister must go through the status-change write (with statusUpdates)');
+                assert(/overdue\.reregistrationSummary\(/.test(src), 'Re-registration summary not shown');
+                const schedule = src.slice(src.indexOf('function renderMonthlyPaymentSchedule'));
+                assert(/waivedKeySet\(/.test(schedule.slice(0, 6000)) && /Waived \(re-registration\)/.test(schedule.slice(0, 6000)),
+                    'The admin schedule does not label waived months');
+                const total = src.slice(src.indexOf('function calculateTotalAmount'), src.indexOf('function calculateAmountPaid'));
+                assert(/planTotalCents\(/.test(total), 'Admin totals do not take waived months off');
+            }
+        );
+
+        await test(
+            'Deregistration — firestore.rules: lastReregistration and waivedMonths are server-owned',
+            'source verification (no emulator here)',
+            async () => {
+                const rules = await fetch('../firestore.rules').then(r => r.text());
+                const owned = rules.match(/function serverOwnedApplicationFields\(\) \{([^}]*)\}/)[1];
+                for (const field of ['lastReregistration', 'waivedMonths']) {
+                    assert(owned.includes(`'${field}'`), `${field} is not server-owned`);
+                }
             }
         );
 

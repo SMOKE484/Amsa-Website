@@ -217,13 +217,16 @@ describe("planReEnrolment — the archive and the reset application", () => {
     });
 
     test("payments, plan, tuition, fee, review history, signatures, consents and the report card are cleared", () => {
-        const { reset } = planReEnrolment(legacyLearner(), YEAR, NOW);
+        // A learner who was deregistered and re-registered last year too.
+        const { reset, archive } = planReEnrolment({ ...legacyLearner(), waivedMonths: ["march_2026"],
+            lastReregistration: { amount: 150, reference: "R", paidAt: "2026-05-20T08:00:00.000Z" } }, YEAR, NOW);
+        assert.deepEqual(archive.waivedMonths, ["march_2026"]);
         for (const key of ["payments", "paymentPlan", "paymentStartDate", "tuitionAmount", "tuitionPaid",
             "lastPaymentDate", "registrationFee", "statusUpdates", "lastStatusUpdateTimestamp", "submittedAt",
             "parentSignature", "learnerSignature", "parentSignaturePledge", "parentConsent", "parentConsentDate",
             "rulesAgreement", "finalAgreement", "learnerSignatureDate", "parentSignatureDatePledge",
             "parentFullName", "learnerFullName", "learnerFullNamePledge", "parentFullNamePledge",
-            "selectedPrograms", "reportCardUrl", "overdueMonths"]) {
+            "selectedPrograms", "reportCardUrl", "overdueMonths", "waivedMonths", "lastReregistration"]) {
             assert.equal(key in reset, false, `${key} should be cleared`);
         }
     });

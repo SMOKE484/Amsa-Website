@@ -3,8 +3,8 @@
 import { elements, subjects } from './constants.js';
 import { updateProgressIndicator } from './utilities.js';
 // Import necessary payment functions used by the UI updates
-import { calculateSubjectFees, calculateMonthlyAmount, generateMonthlyPayments, PLAN_UNAVAILABLE_MESSAGE } from './payments.js';
-import { registrationFeeShownCents, upfrontSavingCents, formatRands, scheduleFor, describeSchedule, tuitionSummary } from './feeRules.js';
+import { calculateSubjectFees, calculateMonthlyAmount, generateMonthlyPayments, PLAN_UNAVAILABLE_MESSAGE, initiateReregistrationPayment } from './payments.js';
+import { registrationFeeShownCents, upfrontSavingCents, formatRands, scheduleFor, describeSchedule, tuitionSummary, FEES_CENTS } from './feeRules.js';
 
 /**
  * Shows the specified section and hides others.
@@ -366,7 +366,9 @@ function updateInstalmentPlanNotes(applicationData) {
 export function updatePaymentSummaryCard(applicationData) {
     const card = document.getElementById('paymentSummaryCard');
     if (!card) return;
-    const summary = tuitionSummary(applicationData);
+    // A deregistered learner's balance would count months that are waived
+    // when they re-register, so no summary is shown until then.
+    const summary = applicationData.status === 'deregistered' ? null : tuitionSummary(applicationData);
     if (!summary) {
         card.style.display = 'none';
         return;
@@ -486,6 +488,14 @@ function updatePaymentDisplay(applicationData) {
 
     // 1. Display Approval Notice (always visible, content changes)
     tuitionPaymentNoticeDiv.style.display = 'block';
+    if (applicationData.status === 'deregistered') {
+        renderDeregisteredNotice(tuitionPaymentNoticeDiv, applicationData);
+        paymentPlanSelectDiv.style.display = 'none';
+        paymentOptionsContainer.style.display = 'none';
+        monthlyPaymentsDiv.style.display = 'none';
+        document.querySelectorAll('.pay-tuition-btn, .pay-month-btn').forEach(btn => btn.disabled = true);
+        return;
+    }
     if (isApproved) {
          tuitionPaymentNoticeDiv.innerHTML = `
              <div class="alert alert-success">
@@ -572,6 +582,52 @@ function updatePaymentDisplay(applicationData) {
 }
 
 
+// What a learner deregistered for non-payment sees instead of their tuition
+// months: why, what it costs to come back, and a button to pay it. The
+// button shows a spinner while Paystack opens; payments.js guards against
+// a double tap and re-checks the status before charging.
+function renderDeregisteredNotice(container, applicationData) {
+    const fee = formatRands(FEES_CENTS.registration.reregistration);
+    container.innerHTML = '';
+    const box = document.createElement('div');
+    box.className = 'alert alert-warning';
+    box.setAttribute('role', 'status');
+    // .alert lays its children out in a row: keep the text and button in one column.
+    const content = document.createElement('div');
+    const title = document.createElement('strong');
+    title.textContent = 'You have been deregistered.';
+    title.style.display = 'block';
+    const text = document.createElement('p');
+    text.style.margin = '6px 0 0';
+    text.textContent = (
+        `Your tuition wasn't paid by the 5th of the month, so your place at AMSA is on hold. `
+        + `To come back, pay the ${fee} re-registration fee. Once it's paid you carry on paying `
+        + `from this month. Questions? Contact AMSA before paying.`);
+    content.append(title, text);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn btn-primary';
+    button.id = 'payReregistrationBtn';
+    const label = `Pay ${fee} re-registration`;
+    button.textContent = label;
+    button.style.display = 'block';
+    button.style.marginTop = '12px';
+    button.addEventListener('click', async () => {
+        if (button.disabled) return;
+        button.disabled = true;
+        button.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Opening payment...';
+        try {
+            await initiateReregistrationPayment(applicationData);
+        } finally {
+            button.disabled = false;
+            button.textContent = label;
+        }
+    });
+    content.appendChild(button);
+    box.appendChild(content);
+    container.appendChild(box);
+}
+
 // --- Helper Functions used by UI Updates (keep them local or move to utilities if used elsewhere) ---
 
 /**
@@ -586,6 +642,7 @@ function getStatusText(status) {
         'under-review': 'Under Review',
         'approved': 'Approved',
         'rejected': 'Rejected',
+        'deregistered': 'Deregistered',
     };
     // Provide a default formatting for unknown statuses
     return statusMap[status] || status.replace(/_/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
@@ -601,7 +658,8 @@ function getStatusText(status) {
         'submitted': 'Your application has been submitted and is awaiting review.',
         'under-review': 'Your application is currently being reviewed by our team.',
         'approved': 'Your application has been approved! You can now proceed with tuition payments.',
-        'rejected': 'Your application has been rejected. Please contact support for more information.'
+        'rejected': 'Your application has been rejected. Please contact support for more information.',
+        'deregistered': `You have been deregistered because tuition wasn't paid by the 5th. Pay the ${formatRands(FEES_CENTS.registration.reregistration)} re-registration fee on the Payments tab to come back.`
     };
     return descriptionMap[status] || 'Status update pending.';
 }
