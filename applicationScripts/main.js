@@ -8,7 +8,7 @@ import { initializeSignaturePads, clearSignature, clearLearnerSignature, clearPa
 import { handleFileUpload, handleFileDrop } from './storage.js';
 import { checkApplicationStatus, handlePaymentReturn, loadDashboardData, setupApplicationListener,preSaveApplication } from './database.js';
 import { showToast, debounce, setupAutoSave, withErrorHandling } from './utilities.js';
-import { showPaystackPaymentModal, initiateTuitionPayment, startPlanFromCard, monthAmountCents, generateMonthlyPayments, initializePaymentPlanSelection, checkAndHidePaymentPlan, calculateSubjectFees, calculateMonthlyAmount, PLAN_UNAVAILABLE_MESSAGE } from './payments.js';
+import { showPaystackPaymentModal, settleSubmitButton, initiateTuitionPayment, startPlanFromCard, monthAmountCents, generateMonthlyPayments, initializePaymentPlanSelection, checkAndHidePaymentPlan, calculateSubjectFees, calculateMonthlyAmount, PLAN_UNAVAILABLE_MESSAGE } from './payments.js';
 import { upfrontSavingCents, formatRands, scheduleFor, describeSchedule, FLEXIBLE_MINIMUM_CENTS, suggestedFirstMonthCents } from './feeRules.js';
 
 // Application state management
@@ -261,10 +261,14 @@ async function submitApplicationWithPayment(e) {
         if (submitButton) updateButtonState(submitButton, true, 'Opening Payment...');
 
        
-        const paymentSuccess = await showPaystackPaymentModal(savedData);
+        // true = the Paystack popup opened; the button then stays busy until
+        // onSettled says how it ended (closed unpaid, failed, needs support, paid).
+        const paymentSuccess = await showPaystackPaymentModal(savedData, {
+            onSettled: (outcome) => settleSubmitButton(submitButton, outcome)
+        });
 
         if (paymentSuccess) {
-            // Success is handled in payments.js callback
+            // The outcome is handled by onSettled above and the payments.js callback.
         } else {
             showToast('Application fee payment is required to submit.', 'warning');
             if (submitButton) updateButtonState(submitButton, false);

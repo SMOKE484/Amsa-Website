@@ -2784,6 +2784,176 @@
             }
         );
 
+        // ════════════════════════════════════════════════════════════════════════
+        // BUG-24: closing the Paystack popup without paying left the application's
+        // submit button spinning on "Opening Payment..." forever.
+        // BUG-25: admin's Status History said "Application submitted" for a draft
+        // whose registration fee was never paid.
+        // ════════════════════════════════════════════════════════════════════════
+
+        const waitFor = async (check, ms = 8000) => {
+            const end = Date.now() + ms;
+            while (!check() && Date.now() < end) await new Promise(r => setTimeout(r, 50));
+            return check();
+        };
+
+        await test(
+            'BUG-24 — closing the Paystack popup without paying gives the submit button back',
+            'live execution',
+            async () => {
+                const { showPaystackPaymentModal, settleSubmitButton } = await import('../applicationScripts/payments.js');
+                const { updateButtonState } = await import('../applicationScripts/ui.js');
+                const pendingApp = { ...approvedApp, status: 'initiated', paymentStatus: 'pending' };
+                const button = document.createElement('button');
+                button.type = 'submit';
+                button.textContent = 'Submit Application';
+                document.body.appendChild(button);
+                try {
+                    await withPaymentMocks(pendingApp, { success: true }, async (m) => {
+                        updateButtonState(button, true, 'Opening Payment...');
+                        const outcomes = [];
+                        const done = showPaystackPaymentModal(pendingApp, {
+                            onSettled: (o) => { outcomes.push(o); settleSubmitButton(button, o); }
+                        });
+                        document.getElementById('confirmPaystackPayment').click();
+                        assert(await done === true, 'The Paystack popup should have opened');
+                        assert(button.disabled, 'The button must stay busy while the popup is open');
+                        m.getConfig().onClose();
+                        m.getConfig().onClose(); // a second close must not report twice
+                        assert(outcomes.join() === 'cancelled', `Outcomes: ${JSON.stringify(outcomes)}`);
+                        assert(!button.disabled, 'The submit button is still disabled after closing the popup');
+                        assert(button.textContent.trim() === 'Submit Application', `Button reads "${button.textContent.trim()}"`);
+                    });
+                } finally {
+                    button.remove();
+                }
+            }
+        );
+
+        await test(
+            'BUG-24 — once the popup has opened the payment reports how it ended, exactly once',
+            'live execution',
+            async () => {
+                const { initiatePaystackPayment } = await import('../applicationScripts/payments.js');
+                const pendingApp = { ...approvedApp, status: 'initiated', paymentStatus: 'pending' };
+                const run = async (verifyResponse, offline = false) => {
+                    const outcomes = [];
+                    await withPaymentMocks(pendingApp, verifyResponse, async (m) => {
+                        if (offline) window.firebaseCallable = () => async () => { throw new Error('offline'); };
+                        await initiatePaystackPayment(pendingApp, 'application', { onSettled: (o) => outcomes.push(o) });
+                        await m.fireCallback({ status: 'success', reference: 'REF_BUG24' });
+                        await waitFor(() => outcomes.length > 0);
+                        m.getConfig().onClose(); // Paystack may close the popup after its callback
+                    });
+                    return outcomes.join();
+                };
+                const paid = await run({ success: true });
+                assert(paid === 'paid', `Verified payment: ${paid}`);
+                const failed = await run({ success: false });
+                assert(failed === 'failed', `Server-confirmed failure (safe to retry): ${failed}`);
+                const rejected = await run({ success: false, rejected: true, message: 'amount mismatch' });
+                assert(rejected === 'needs_support', `Charged but rejected: ${rejected}`);
+                const unreachable = await run(null, true);
+                assert(unreachable === 'needs_support', `Server unreachable after the charge: ${unreachable}`);
+            }
+        );
+
+        await test(
+            'BUG-24 — the submit button: retry allowed after cancel/failure, never after a charge that needs checking',
+            'live execution',
+            async () => {
+                const { settleSubmitButton } = await import('../applicationScripts/payments.js');
+                const { updateButtonState } = await import('../applicationScripts/ui.js');
+                const make = () => {
+                    const b = document.createElement('button');
+                    b.textContent = 'Submit Application';
+                    updateButtonState(b, true, 'Opening Payment...');
+                    return b;
+                };
+                for (const outcome of ['cancelled', 'failed']) {
+                    const b = make();
+                    settleSubmitButton(b, outcome);
+                    assert(!b.disabled && b.textContent.trim() === 'Submit Application', `${outcome}: "${b.textContent.trim()}"`);
+                }
+                const support = make();
+                settleSubmitButton(support, 'needs_support');
+                assert(support.disabled, 'needs_support must not let the learner pay again');
+                assert(/do not pay again/i.test(support.textContent), `needs_support reads "${support.textContent.trim()}"`);
+                const paid = make();
+                settleSubmitButton(paid, 'paid');
+                assert(paid.disabled && !/opening payment/i.test(paid.textContent), `paid reads "${paid.textContent.trim()}"`);
+                settleSubmitButton(null, 'cancelled'); // no button: no crash
+            }
+        );
+
+        await test(
+            'BUG-24 — the application form wires the popup outcome to its submit button',
+            'source verification (main.js wires itself up on DOMContentLoaded)',
+            async () => {
+                const src = await fetch('../applicationScripts/main.js').then(r => r.text());
+                const fn = src.slice(src.indexOf('async function submitApplicationWithPayment'), src.indexOf('function initializeDashboardTabs'));
+                assert(/showPaystackPaymentModal\(savedData,\s*\{\s*onSettled/.test(fn), 'submitApplicationWithPayment does not pass onSettled');
+                assert(/settleSubmitButton\(submitButton/.test(fn), 'onSettled does not settle the submit button');
+            }
+        );
+
+        await test(
+            'BUG-25 — status history: an unpaid draft is "started", not "submitted"',
+            'live execution',
+            async () => {
+                const { submissionHistoryEntry } = await import('../applicationScripts/statusHistory.js');
+                const savedAt = new Date('2026-12-08T10:00:00Z');
+                for (const status of ['initiated', 'application_pending', undefined]) {
+                    const e = submissionHistoryEntry({ status, paymentStatus: 'pending', submittedAt: savedAt });
+                    assert(e && !e.submitted, `${status}: should not be submitted`);
+                    assert(!/submitted/i.test(e.label) && /not paid/i.test(e.label), `${status}: label "${e.label}"`);
+                    assert(e.date.getTime() === savedAt.getTime(), `${status}: date ${e.date}`);
+                }
+                assert(submissionHistoryEntry({ status: 'initiated' }) === null, 'No date at all: no entry');
+                assert(submissionHistoryEntry(null) === null, 'No application: no entry');
+            }
+        );
+
+        await test(
+            'BUG-25 — status history: a paid application is "submitted", dated when the fee was paid',
+            'live execution',
+            async () => {
+                const { submissionHistoryEntry } = await import('../applicationScripts/statusHistory.js');
+                const savedAt = new Date('2026-12-08T10:00:00Z');
+                const paidAt = '2026-12-09T07:30:00.000Z';
+                const e = submissionHistoryEntry({ status: 'submitted', paymentStatus: 'application_paid',
+                    submittedAt: savedAt, registrationFee: { paidAt } });
+                assert(e.submitted && e.label === 'Application submitted', `label "${e.label}"`);
+                assert(e.date.toISOString() === paidAt, `Should use the fee's paidAt, got ${e.date}`);
+                // Older records have no registrationFee: fall back to submittedAt.
+                for (const app of [
+                    { status: 'approved', paymentStatus: 'fully_paid', submittedAt: savedAt },
+                    { status: 'under-review', paymentStatus: 'application_paid', submittedAt: { toDate: () => savedAt } },
+                    { status: 'deregistered', submittedAt: savedAt.toISOString() },
+                    { status: 'rejected', submittedAt: savedAt },
+                ]) {
+                    const old = submissionHistoryEntry(app);
+                    assert(old.submitted && old.date.getTime() === savedAt.getTime(), `${app.status}: ${JSON.stringify(old)}`);
+                }
+                const noDate = submissionHistoryEntry({ status: 'submitted', registrationFee: { paidAt: 'not a date' } });
+                assert(noDate.submitted && noDate.date === null, 'Paid with no usable date: submitted, no date');
+            }
+        );
+
+        await test(
+            'BUG-25 — admin builds the Status History from submissionHistoryEntry (with the registration fee)',
+            'source verification (scripts/admin.js is a closure)',
+            async () => {
+                const page = await fetch('../pages/admin.html').then(r => r.text());
+                assert(/statusHistory\.js/.test(page) && /window\.amsaStatusHistory/.test(page), 'admin.html does not expose statusHistory.js');
+                const src = await fetch('../scripts/admin.js').then(r => r.text());
+                assert(/submissionHistoryEntry\(currentApplication\)/.test(src), 'admin.js does not use submissionHistoryEntry');
+                assert(/registrationFee:\s*freshData\.registrationFee/.test(src), 'admin.js does not load registrationFee for the detail view');
+                assert(!/createStatusItem\('Application submitted', formatDate\(currentApplication\.submittedAt\)/.test(src),
+                    'admin.js still labels every saved draft "Application submitted"');
+            }
+        );
+
         // ─── Render results ──────────────────────────────────────────────────────
         render();
     </script>

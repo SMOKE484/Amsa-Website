@@ -22,6 +22,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const historyPanel = window.amsaHistoryPanel;
     // Overdue badge / filter for the Payments tab (applicationScripts/adminOverdue.js).
     const overdue = window.amsaOverdue;
+    // First line of the Status History (applicationScripts/statusHistory.js).
+    const statusHistoryRules = window.amsaStatusHistory;
     if (!feeRules) console.error('[admin] feeRules.js did not load; fee amounts will show as R0.00');
 
     // Subject lists for each grade
@@ -1005,6 +1007,7 @@ document.addEventListener('DOMContentLoaded', () => {
             previousEnrolmentYear: freshData.previousEnrolmentYear,
             reEnrolledAt: freshData.reEnrolledAt,
             payments: extractPayments(freshData),
+            registrationFee: freshData.registrationFee,
             submittedAt: safeConvertToDate(freshData.submittedAt),
             statusUpdates: freshData.statusUpdates ? freshData.statusUpdates.map(update => ({
                 ...update,
@@ -1147,8 +1150,13 @@ document.addEventListener('DOMContentLoaded', () => {
         // Status history
         const statusHistory = document.getElementById('statusHistory');
         statusHistory.innerHTML = '';
-        if (currentApplication.submittedAt) {
-             const statusItem = createStatusItem('Application submitted', formatDate(currentApplication.submittedAt), 'fa-check-circle', 'var(--success)');
+        // An unpaid draft has a submittedAt too: it is "started" until the
+        // registration fee is paid (BUG-25).
+        const firstEntry = statusHistoryRules ? statusHistoryRules.submissionHistoryEntry(currentApplication) : null;
+        if (firstEntry) {
+             const statusItem = firstEntry.submitted
+                 ? createStatusItem(firstEntry.label, formatDate(firstEntry.date), 'fa-check-circle', 'var(--success)')
+                 : createStatusItem(firstEntry.label, formatDate(firstEntry.date), 'fa-clock', 'var(--warning)');
              statusHistory.appendChild(statusItem);
          }
         if (currentApplication.statusUpdates) {

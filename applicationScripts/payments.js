@@ -1,6 +1,6 @@
 import { elements } from './constants.js';
 import { showToast } from './utilities.js';
-import { showSection } from './ui.js';
+import { showSection, updateButtonState } from './ui.js';
 import { clampSubjectCount, subjectTotalCents, planTotalCents, waivedKeySet, monthlyInstalmentCents, registrationBreakdownCents, upfrontSavingCents, formatRands, scheduleFor, monthLabelToKey, describeSchedule, suggestedFirstMonthCents, FLEXIBLE_MINIMUM_CENTS, flexibleMonthBounds, checkFlexibleAmount, checkFlexibleCents, parseRandsToCents, paidTuitionCents, overdueMonths, formatDueDate, FEES_CENTS } from './feeRules.js';
 
 // Prices come from feeRules.js, the browser's only fee table (the server
@@ -61,8 +61,38 @@ function showPaymentLoading(show) {
     }
 }
 
-// Enhanced payment initiation with better error handling
-export async function initiatePaystackPayment(applicationData, paymentType = 'application') {
+// What the application form's submit button shows once a registration-fee
+// popup has ended (BUG-24). 'cancelled' / 'failed': nothing was charged, so the
+// learner may try again. 'needs_support': they may have been charged; paying
+// again could charge twice. 'paid': the dashboard is loading.
+export function settleSubmitButton(button, outcome) {
+    if (!button) return;
+    if (outcome === 'cancelled' || outcome === 'failed') {
+        updateButtonState(button, false);
+    } else if (outcome === 'needs_support') {
+        button.disabled = true;
+        button.textContent = 'Payment needs checking: do not pay again, contact support';
+    } else if (outcome === 'paid') {
+        button.disabled = true;
+        button.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Loading your dashboard...';
+    }
+}
+
+// Enhanced payment initiation with better error handling.
+// Returns true when the Paystack popup opened. options.onSettled(outcome) is
+// then called exactly once when the payment ends: 'cancelled' (popup closed
+// without paying), 'paid', 'failed' (server-confirmed, nothing applied, safe to
+// retry) or 'needs_support' (charged but not applied, or the server couldn't
+// be reached: must not pay again).
+export async function initiatePaystackPayment(applicationData, paymentType = 'application', options = {}) {
+    let settled = false;
+    let callbackFired = false;
+    const settle = (outcome) => {
+        if (settled) return;
+        settled = true;
+        if (typeof options.onSettled === 'function') options.onSettled(outcome);
+    };
+
     if (paymentState.isProcessing) {
         showToast('Payment is already being processed. Please wait.', 'warning');
         return false;
@@ -188,10 +218,15 @@ export async function initiatePaystackPayment(applicationData, paymentType = 'ap
             metadata: metadata,
             callback: function(response) {
                 console.log('Paystack callback received:', response);
-                handlePaystackCallback(response, applicationData, paymentType);
+                callbackFired = true;
+                handlePaystackCallback(response, applicationData, paymentType).then(settle);
             },
             onClose: function() {
                 console.log('Paystack modal closed');
+                // Paystack can close the popup after its callback: the payment
+                // is then being verified, not cancelled.
+                if (callbackFired) return;
+                settle('cancelled');
                 paymentState.isProcessing = false;
                 showPaymentLoading(false);
                 if (paymentType === 'application') {
@@ -227,9 +262,11 @@ export async function initiatePaystackPayment(applicationData, paymentType = 'ap
         if (error.message.includes('network') && paymentState.retryCount < paymentState.maxRetries) {
             paymentState.retryCount++;
             showToast(`Payment setup failed. Retrying... (${paymentState.retryCount}/${paymentState.maxRetries})`, 'warning');
-            setTimeout(() => initiatePaystackPayment(applicationData, paymentType), 2000);
+            setTimeout(() => initiatePaystackPayment(applicationData, paymentType, { ...options, isRetry: true }), 2000);
             return true;
         }
+        // A retry's false return reaches no caller: report it here instead.
+        if (options.isRetry) settle('failed');
         
         showToast(error.message || 'Payment setup failed. Please try again.', 'error');
         return false;
@@ -262,6 +299,7 @@ function isValidEmail(email) {
 
 // Enhanced callback handler with verification
 async function handlePaystackCallback(response, applicationData, paymentType) {
+    // Resolves to how the payment ended (see initiatePaystackPayment's onSettled).
     try {
         console.log('Paystack Payment Response:', response);
 
@@ -269,7 +307,7 @@ async function handlePaystackCallback(response, applicationData, paymentType) {
             showToast('Invalid payment response. Please contact support.', 'error');
             paymentState.isProcessing = false;
             showPaymentLoading(false);
-            return;
+            return 'needs_support';
         }
 
         // Verify payment was successful
@@ -313,9 +351,11 @@ async function handlePaystackCallback(response, applicationData, paymentType) {
             
             paymentState.isProcessing = false;
             paymentState.retryCount = 0;
+            return 'paid';
         } else if (verifyResult.rejected) {
             showPaymentNeedsSupport(response.reference, verifyResult.message);
             paymentState.isProcessing = false;
+            return 'needs_support';
         } else if (verifyResult.verificationErrored) {
             // Paystack's callback reported success, but we couldn't reach our server to confirm it
             // even after retries — don't invite a blind retry, the card may already be charged.
@@ -326,10 +366,12 @@ async function handlePaystackCallback(response, applicationData, paymentType) {
                 'error'
             );
             paymentState.isProcessing = false;
+            return 'needs_support';
         } else {
             // Server-confirmed non-success — safe to let the student retry.
             showToast('Payment verification failed. Please try again.', 'error');
             paymentState.isProcessing = false;
+            return 'failed';
         }
     } catch (error) {
         console.error('Error handling Paystack callback:', error);
@@ -340,6 +382,7 @@ async function handlePaystackCallback(response, applicationData, paymentType) {
         setTimeout(() => {
             window.location.href = '/applications.html';
         }, 3000);
+        return 'needs_support';
     } finally {
         showPaymentLoading(false);
     }
@@ -734,7 +777,9 @@ function fillRegistrationFeeBreakdown(applicationData, confirmBtn) {
 }
 
 // Application fee modal (compulsory)
-export function showPaystackPaymentModal(applicationData) {
+// Resolves true when the Paystack popup opened; options.onSettled then reports
+// how it ended (see initiatePaystackPayment).
+export function showPaystackPaymentModal(applicationData, options = {}) {
     return new Promise((resolve) => {
         const modal = document.getElementById('paystackPaymentModal');
         const confirmBtn = document.getElementById('confirmPaystackPayment');
@@ -755,7 +800,7 @@ export function showPaystackPaymentModal(applicationData) {
             cleanupListeners();
             
             // Process application fee payment
-            const result = await initiatePaystackPayment(applicationData, 'application');
+            const result = await initiatePaystackPayment(applicationData, 'application', options);
             resolve(result);
         };
 
