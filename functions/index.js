@@ -1,4 +1,4 @@
-const { onCall, HttpsError } = require("firebase-functions/v2/https");
+const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { defineSecret } = require("firebase-functions/params");
 const admin = require("firebase-admin");
@@ -10,6 +10,7 @@ const {
     ENROLMENT_YEAR,
 } = require("./paymentRules");
 const { planReEnrolment } = require("./enrolmentRules");
+const { isValidPaystackSignature, isValidReference, webhookPaymentToRecord } = require("./webhookRules");
 
 admin.initializeApp();
 
@@ -43,6 +44,136 @@ function getMonthKey(date) {
 // and the tuition fields themselves. What a payment is worth and what it
 // changes is decided by planPaymentUpdate() in paymentRules.js, from the
 // student's own application document -- never from amounts the browser sent.
+//
+// Records a Paystack payment on applications/{userId}: verifies the reference
+// with Paystack, then planPaymentUpdate() decides in one transaction what it
+// is worth. Idempotent via payment_verifications/{reference}, so the callable
+// and the webhook can both call it for the same payment. Throws HttpsError
+// (messages are shown to learners by the callable).
+async function recordVerifiedPayment(reference, userId) {
+    const db = admin.firestore();
+    const verificationRef = db.collection("payment_verifications").doc(reference);
+    const errorRef = db.collection("payment_errors").doc(reference);
+
+    async function logPaymentError(fields) {
+        try {
+            await errorRef.set({
+                reference,
+                userId,
+                timestamp: admin.firestore.FieldValue.serverTimestamp(),
+                ...fields,
+            }, { merge: true });
+        } catch (logErr) {
+            console.error("Failed to log payment error:", logErr.message);
+        }
+    }
+
+    // Fast path: already processed (the transaction below re-checks atomically).
+    const existingVerification = await verificationRef.get();
+    if (existingVerification.exists) {
+        if (existingVerification.data().userId !== userId) {
+            throw new HttpsError("permission-denied", "Payment reference does not belong to this account.");
+        }
+        return cachedVerificationResult(existingVerification.data());
+    }
+
+    let paymentData;
+    try {
+        const response = await axios.get(
+            `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+            { headers: { Authorization: `Bearer ${paystackSecret.value().trim()}` } }
+        );
+        paymentData = response.data.data;
+    } catch (error) {
+        const errorDetails = error.response ? error.response.data : error.message;
+        console.error("Payment verification failed:", errorDetails);
+        await logPaymentError({
+            errorMessage: error.message,
+            statusCode: (error.response && error.response.status) || null,
+            errorDetails,
+        });
+        throw new HttpsError("internal", "Unable to verify payment");
+    }
+
+    if (!paymentData || paymentData.status !== "success") {
+        return { success: false, message: "Transaction was not successful" };
+    }
+
+    const metadata = parseMetadata(paymentData.metadata);
+    // Every payment our client starts carries application_id; one without
+    // it (or with someone else's) can't be credited to this account.
+    if (!paymentBelongsTo(metadata, userId)) {
+        throw new HttpsError("permission-denied", "Payment reference does not belong to this account.");
+    }
+
+    const appRef = db.collection("applications").doc(userId);
+
+    try {
+        const result = await db.runTransaction(async (transaction) => {
+            const verificationSnap = await transaction.get(verificationRef);
+            if (verificationSnap.exists) return cachedVerificationResult(verificationSnap.data());
+
+            const appSnap = await transaction.get(appRef);
+            const decision = planPaymentUpdate({
+                application: appSnap.exists ? appSnap.data() : null,
+                metadata,
+                paystack: { amount: paymentData.amount, currency: paymentData.currency },
+                reference,
+                nowIso: new Date().toISOString(),
+            });
+
+            const verification = {
+                reference,
+                userId,
+                paymentType: metadata.payment_type || null,
+                amount: paymentData.amount,
+                currency: paymentData.currency || null,
+                verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
+            };
+
+            if (!decision.ok) {
+                // The student WAS charged, but the payment can't be applied
+                // automatically -- keep a record an admin can act on (credit
+                // manually or refund), and don't let a retry of the same
+                // reference turn it into a success.
+                transaction.set(verificationRef, {
+                    ...verification, outcome: "rejected", reason: decision.reason, message: decision.message,
+                });
+                transaction.set(errorRef, {
+                    reference,
+                    userId,
+                    timestamp: admin.firestore.FieldValue.serverTimestamp(),
+                    errorMessage: decision.message,
+                    reason: decision.reason,
+                    amount: paymentData.amount,
+                    currency: paymentData.currency || null,
+                    paymentType: metadata.payment_type || null,
+                    paymentMonth: metadata.payment_month || null,
+                    needsManualReview: true,
+                }, { merge: true });
+                return { success: false, rejected: true, reason: decision.reason, message: decision.message };
+            }
+
+            transaction.update(appRef, {
+                ...decision.update,
+                updatedAt: admin.firestore.FieldValue.serverTimestamp(),
+            });
+            transaction.set(verificationRef, { ...verification, outcome: "applied", allPaid: decision.allPaid });
+            return { success: true, message: "Payment verified and recorded", allPaid: decision.allPaid };
+        });
+
+        if (result.rejected && !result.cached) {
+            console.warn(`Payment ${reference} for ${userId} needs manual review: ${result.reason}`);
+        }
+        return result;
+    } catch (error) {
+        if (error instanceof HttpsError) throw error;
+        console.error("Recording verified payment failed:", error.message);
+        await logPaymentError({ errorMessage: error.message, stage: "record" });
+        throw new HttpsError("internal", "Unable to verify payment");
+    }
+}
+
 exports.verifyPaystackPayment = onCall(
     { secrets: [paystackSecret], cors: true, invoker: "public" },
     async (request) => {
@@ -51,131 +182,52 @@ exports.verifyPaystackPayment = onCall(
         }
 
         const reference = request.data && request.data.reference;
-        if (!reference || typeof reference !== "string" || reference.length > 200 || reference.includes("/")) {
+        if (!isValidReference(reference)) {
             throw new HttpsError("invalid-argument", "Payment reference is required.");
         }
 
-        const userId = request.auth.uid;
-        const db = admin.firestore();
-        const verificationRef = db.collection("payment_verifications").doc(reference);
-        const errorRef = db.collection("payment_errors").doc(reference);
+        return recordVerifiedPayment(reference, request.auth.uid);
+    }
+);
 
-        async function logPaymentError(fields) {
-            try {
-                await errorRef.set({
-                    reference,
-                    userId,
-                    timestamp: admin.firestore.FieldValue.serverTimestamp(),
-                    ...fields,
-                }, { merge: true });
-            } catch (logErr) {
-                console.error("Failed to log payment error:", logErr.message);
-            }
+// Paystack calls this URL when a charge completes (set it under Settings ->
+// API Keys & Webhooks in the Paystack dashboard). It records payments the
+// browser never confirmed -- the learner closed the page, a bank approval
+// finished later, or (later) a charge the server started itself. Same
+// recorder and idempotency as verifyPaystackPayment, so a payment both paths
+// see is recorded once. Answers 200 for anything it won't retry (Paystack
+// re-sends on any other status), 500 only when recording failed and a retry
+// may succeed.
+exports.paystackWebhook = onRequest(
+    { secrets: [paystackSecret], invoker: "public" },
+    async (req, res) => {
+        if (req.method !== "POST") {
+            res.status(405).send("Method not allowed");
+            return;
+        }
+        if (!isValidPaystackSignature(req.rawBody, req.get("x-paystack-signature"), paystackSecret.value())) {
+            console.warn("Paystack webhook: invalid signature, ignored");
+            res.status(401).send("Invalid signature");
+            return;
         }
 
-        // Fast path: already processed (the transaction below re-checks atomically).
-        const existingVerification = await verificationRef.get();
-        if (existingVerification.exists) {
-            if (existingVerification.data().userId !== userId) {
-                throw new HttpsError("permission-denied", "Payment reference does not belong to this account.");
-            }
-            return cachedVerificationResult(existingVerification.data());
+        const target = webhookPaymentToRecord(req.body);
+        if (!target.ok) {
+            res.status(200).send("Ignored");
+            return;
         }
-
-        let paymentData;
-        try {
-            const response = await axios.get(
-                `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
-                { headers: { Authorization: `Bearer ${paystackSecret.value().trim()}` } }
-            );
-            paymentData = response.data.data;
-        } catch (error) {
-            const errorDetails = error.response ? error.response.data : error.message;
-            console.error("Payment verification failed:", errorDetails);
-            await logPaymentError({
-                errorMessage: error.message,
-                statusCode: (error.response && error.response.status) || null,
-                errorDetails,
-            });
-            throw new HttpsError("internal", "Unable to verify payment");
-        }
-
-        if (!paymentData || paymentData.status !== "success") {
-            return { success: false, message: "Transaction was not successful" };
-        }
-
-        const metadata = parseMetadata(paymentData.metadata);
-        // Every payment our client starts carries application_id; one without
-        // it (or with someone else's) can't be credited to this account.
-        if (!paymentBelongsTo(metadata, userId)) {
-            throw new HttpsError("permission-denied", "Payment reference does not belong to this account.");
-        }
-
-        const appRef = db.collection("applications").doc(userId);
 
         try {
-            const result = await db.runTransaction(async (transaction) => {
-                const verificationSnap = await transaction.get(verificationRef);
-                if (verificationSnap.exists) return cachedVerificationResult(verificationSnap.data());
-
-                const appSnap = await transaction.get(appRef);
-                const decision = planPaymentUpdate({
-                    application: appSnap.exists ? appSnap.data() : null,
-                    metadata,
-                    paystack: { amount: paymentData.amount, currency: paymentData.currency },
-                    reference,
-                    nowIso: new Date().toISOString(),
-                });
-
-                const verification = {
-                    reference,
-                    userId,
-                    paymentType: metadata.payment_type || null,
-                    amount: paymentData.amount,
-                    currency: paymentData.currency || null,
-                    verifiedAt: admin.firestore.FieldValue.serverTimestamp(),
-                };
-
-                if (!decision.ok) {
-                    // The student WAS charged, but the payment can't be applied
-                    // automatically -- keep a record an admin can act on (credit
-                    // manually or refund), and don't let a retry of the same
-                    // reference turn it into a success.
-                    transaction.set(verificationRef, {
-                        ...verification, outcome: "rejected", reason: decision.reason, message: decision.message,
-                    });
-                    transaction.set(errorRef, {
-                        reference,
-                        userId,
-                        timestamp: admin.firestore.FieldValue.serverTimestamp(),
-                        errorMessage: decision.message,
-                        reason: decision.reason,
-                        amount: paymentData.amount,
-                        currency: paymentData.currency || null,
-                        paymentType: metadata.payment_type || null,
-                        paymentMonth: metadata.payment_month || null,
-                        needsManualReview: true,
-                    }, { merge: true });
-                    return { success: false, rejected: true, reason: decision.reason, message: decision.message };
-                }
-
-                transaction.update(appRef, {
-                    ...decision.update,
-                    updatedAt: admin.firestore.FieldValue.serverTimestamp(),
-                });
-                transaction.set(verificationRef, { ...verification, outcome: "applied", allPaid: decision.allPaid });
-                return { success: true, message: "Payment verified and recorded", allPaid: decision.allPaid };
-            });
-
-            if (result.rejected && !result.cached) {
-                console.warn(`Payment ${reference} for ${userId} needs manual review: ${result.reason}`);
-            }
-            return result;
+            const result = await recordVerifiedPayment(target.reference, target.userId);
+            console.log(`Paystack webhook ${target.reference}: success=${result.success === true}`
+                + ` cached=${result.cached === true} rejected=${result.rejected === true}`);
+            res.status(200).send("OK");
         } catch (error) {
-            if (error instanceof HttpsError) throw error;
-            console.error("Recording verified payment failed:", error.message);
-            await logPaymentError({ errorMessage: error.message, stage: "record" });
-            throw new HttpsError("internal", "Unable to verify payment");
+            // permission-denied / invalid-argument won't change on a retry;
+            // internal (Paystack or Firestore unreachable) might.
+            const retry = !(error instanceof HttpsError) || error.code === "internal";
+            console.error(`Paystack webhook ${target.reference} failed (${error.code || "error"}):`, error.message);
+            res.status(retry ? 500 : 200).send(retry ? "Retry" : "Not recorded");
         }
     }
 );

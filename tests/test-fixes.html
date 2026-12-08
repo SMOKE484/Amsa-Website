@@ -434,14 +434,40 @@
             'source verification',
             async () => {
                 const src = await fetch('../functions/index.js').then(r => r.text());
+                // The recording itself lives in recordVerifiedPayment, shared by the
+                // callable and the Paystack webhook.
+                const recStart = src.indexOf('async function recordVerifiedPayment(');
+                assert(recStart !== -1, 'recordVerifiedPayment not found in functions/index.js');
+                const recBody = src.slice(recStart, src.indexOf('\nexports.', recStart));
+                assert(recBody.includes('db.runTransaction'), 'recordVerifiedPayment does not use a transaction');
+                assert(recBody.includes('planPaymentUpdate('), 'recordVerifiedPayment does not use planPaymentUpdate');
+                assert(recBody.includes('transaction.get(verificationRef)'),
+                    'The idempotency check is not inside the transaction — two concurrent calls could both apply one payment');
+
                 const fnStart = src.indexOf('exports.verifyPaystackPayment');
                 assert(fnStart !== -1, 'verifyPaystackPayment not found in functions/index.js');
-                const fnEnd = src.indexOf('\nexports.', fnStart + 1);
-                const fnBody = src.slice(fnStart, fnEnd);
-                assert(fnBody.includes('db.runTransaction'), 'verifyPaystackPayment does not use a transaction');
-                assert(fnBody.includes('planPaymentUpdate('), 'verifyPaystackPayment does not use planPaymentUpdate');
-                assert(fnBody.includes('transaction.get(verificationRef)'),
-                    'The idempotency check is not inside the transaction — two concurrent calls could both apply one payment');
+                const fnBody = src.slice(fnStart, src.indexOf('\nexports.', fnStart + 1));
+                assert(fnBody.includes('recordVerifiedPayment(reference, request.auth.uid)'),
+                    'verifyPaystackPayment must record through recordVerifiedPayment for the signed-in learner');
+            }
+        );
+
+        test(
+            'Auto-billing step 1 — the Paystack webhook checks the signature before recording through the shared recorder',
+            'source verification',
+            async () => {
+                const src = await fetch('../functions/index.js').then(r => r.text());
+                const start = src.indexOf('exports.paystackWebhook');
+                assert(start !== -1, 'paystackWebhook not found in functions/index.js');
+                const end = src.indexOf('\nexports.', start + 1);
+                const body = src.slice(start, end === -1 ? undefined : end);
+                const sigAt = body.indexOf('isValidPaystackSignature(req.rawBody');
+                const recordAt = body.indexOf('recordVerifiedPayment(');
+                assert(sigAt !== -1, 'paystackWebhook does not check the x-paystack-signature over the raw body');
+                assert(recordAt !== -1, 'paystackWebhook does not record through recordVerifiedPayment');
+                assert(sigAt < recordAt, 'paystackWebhook records before checking the signature');
+                assert(body.includes('webhookPaymentToRecord(req.body)'),
+                    'paystackWebhook must pick the payment with webhookPaymentToRecord (tested in functions/test/webhookRules.test.js)');
             }
         );
 
