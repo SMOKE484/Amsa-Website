@@ -14,6 +14,7 @@ const {
     flexibleMonthBounds,
     reminderBody,
     FLEXIBLE_MINIMUM_CENTS,
+    overdueMonths,
 } = require("../paymentRules");
 
 const REG_FEE = 25000; // new learner: R200 registration + R50 student card
@@ -569,6 +570,12 @@ describe("scheduledMonthDue (monthly reminders)", () => {
         assert.equal(scheduledMonthDue({ ...july, paymentPlan: "upfront" }, "august_2027"), null);
     });
 
+    test("no reminder unless the application is approved (e.g. deregistered, rejected, under review)", () => {
+        for (const status of ["deregistered", "rejected", "under-review", "submitted", undefined]) {
+            assert.equal(scheduledMonthDue({ ...july, status }, "august_2027"), null, String(status));
+        }
+    });
+
     test("a legacy application uses its N-months-from-start schedule", () => {
         const legacy = approvedApp({ paymentPlan: "tenMonths", paymentStartDate: "2026-11-15T08:00:00.000Z" });
         assert.deepEqual(scheduledMonthDue(legacy, "august_2027"), { label: "August 2027", instalments: 1, amountCents: 30000 });
@@ -859,17 +866,32 @@ describe("scheduledMonthDue and reminderBody — flexible 6-month plan", () => {
         assert.equal(scheduledMonthDue(cleared, "august_2027"), null);
     });
 
-    test("the reminder text states the minimum and balance, or what clears it", () => {
+    test("the 1st-of-month reminder says the payment is due by the 2nd, with the minimum and balance or what clears it", () => {
         const mid = reminderBody("Jane", "August 2027", scheduledMonthDue(july, "august_2027"));
-        assert.equal(mid, "Hi Jane, your August 2027 payment is due today: at least R250.00 (balance R2700.00).");
+        assert.equal(mid, "Hi Jane, your August 2027 payment is due by the 2nd: at least R250.00 (balance R2700.00).");
         const last = reminderBody("Jane", "November 2027", scheduledMonthDue(july, "november_2027"));
-        assert.equal(last, "Hi Jane, your November 2027 payment is due today: R2700.00 to clear your balance.");
+        assert.equal(last, "Hi Jane, your November 2027 payment is due by the 2nd: R2700.00 to clear your balance.");
     });
 
     test("the 10-month reminder keeps the fixed amount; a missing name says 'there'", () => {
         const ten = { ...july, paymentPlan: "tenMonths" };
         assert.equal(reminderBody(undefined, "August 2027", scheduledMonthDue(ten, "august_2027")),
-            "Hi there, your August 2027 instalment of R300.00 is due today.");
+            "Hi there, your August 2027 instalment of R300.00 is due by the 2nd.");
+        assert.equal(reminderBody(undefined, "August 2027", scheduledMonthDue(ten, "august_2027"), "due"),
+            "Hi there, your August 2027 instalment of R300.00 is due by the 2nd.");
+    });
+
+    test("the 3rd-of-month (grace) reminder says it hasn't been received and the 5th is the last day", () => {
+        const ten = { ...july, paymentPlan: "tenMonths" };
+        assert.equal(reminderBody("Jane", "August 2027", scheduledMonthDue(ten, "august_2027"), "grace"),
+            "Hi Jane, we haven't received your August 2027 instalment of R300.00 yet. " +
+            "Please pay by the 5th to avoid being deregistered.");
+        assert.equal(reminderBody("Jane", "August 2027", scheduledMonthDue(july, "august_2027"), "grace"),
+            "Hi Jane, we haven't received your August 2027 payment yet (at least R250.00, balance R2700.00). " +
+            "Please pay by the 5th to avoid being deregistered.");
+        assert.equal(reminderBody("Jane", "November 2027", scheduledMonthDue(july, "november_2027"), "grace"),
+            "Hi Jane, we haven't received your November 2027 payment yet (R2700.00 to clear your balance). " +
+            "Please pay by the 5th to avoid being deregistered.");
     });
 });
 
@@ -902,5 +924,102 @@ describe("verification helpers", () => {
         // Verifications recorded before outcomes existed were all successes.
         assert.equal(cachedVerificationResult({}).success, true);
         assert.equal(cachedVerificationResult({}).allPaid, false);
+    });
+});
+
+describe("overdueMonths — payments not made by the 5th (South African time)", () => {
+    // 2 subjects, 10 months from January 2027: R300 a month, Jan-Oct.
+    const jan = approvedApp({ enrolmentYear: 2027, paymentPlan: "tenMonths", paymentStartDate: "2027-01-02T08:00:00.000Z" });
+    const paid = (...keys) => Object.fromEntries(keys.map((k) => [k, { paid: true, amount: 300 }]));
+    const janToMar = { ...jan, payments: paid("january_2027", "february_2027", "march_2027") };
+    const month = (key, label, dueDate) => ({ key, label, dueDate });
+
+    test("an unpaid month is overdue after the 5th, with the date it was due", () => {
+        assert.deepEqual(overdueMonths(janToMar, "2027-04-10T08:00:00.000Z"), [month("april_2027", "April 2027", "2027-04-05")]);
+    });
+
+    test("the 5th is still in time until midnight in South Africa (22:00 UTC)", () => {
+        assert.deepEqual(overdueMonths(janToMar, "2027-04-05T21:59:59.999Z"), []);
+        assert.deepEqual(overdueMonths(janToMar, "2027-04-05T22:00:00.000Z"), [month("april_2027", "April 2027", "2027-04-05")]);
+    });
+
+    test("on the 2nd to the 5th the month is due but not overdue", () => {
+        assert.deepEqual(overdueMonths(janToMar, "2027-04-02T08:00:00.000Z"), []);
+        assert.deepEqual(overdueMonths(janToMar, "2027-04-04T08:00:00.000Z"), []);
+    });
+
+    test("several missed months are listed in schedule order; paid and future months are not", () => {
+        const onlyFeb = { ...jan, payments: paid("february_2027") };
+        assert.deepEqual(overdueMonths(onlyFeb, "2027-04-06T08:00:00.000Z"), [
+            month("january_2027", "January 2027", "2027-01-07"), // plan chosen 2 Jan: 5 days to pay
+            month("march_2027", "March 2027", "2027-03-05"),
+            month("april_2027", "April 2027", "2027-04-05"),
+        ]);
+    });
+
+    test("an unpaid (paid: false) entry is still overdue", () => {
+        const app = { ...janToMar, payments: { ...janToMar.payments, april_2027: { paid: false, amount: 300 } } };
+        assert.equal(overdueMonths(app, "2027-04-10T08:00:00.000Z").length, 1);
+    });
+
+    test("a late joiner's first month is due 5 days after they chose their plan, if that is after the 5th", () => {
+        // Chose the plan on 20 July (SAST): July is due by 25 July.
+        const late = { ...jan, paymentStartDate: "2027-07-20T10:00:00.000Z" };
+        assert.deepEqual(overdueMonths(late, "2027-07-25T21:59:59.000Z"), []);
+        assert.deepEqual(overdueMonths(late, "2027-07-25T22:00:00.000Z"), [month("july_2027", "July 2027", "2027-07-25")]);
+        // August is due by the 5th as usual.
+        assert.deepEqual(overdueMonths(late, "2027-08-06T08:00:00.000Z"), [
+            month("july_2027", "July 2027", "2027-07-25"), month("august_2027", "August 2027", "2027-08-05"),
+        ]);
+    });
+
+    test("choosing a plan on the 1st or 2nd also gets 5 days (the later date wins)", () => {
+        const first = { ...jan, paymentStartDate: "2027-03-01T08:00:00.000Z" };
+        assert.deepEqual(overdueMonths(first, "2027-03-06T08:00:00.000Z"), []);
+        assert.deepEqual(overdueMonths(first, "2027-03-07T08:00:00.000Z"), [month("march_2027", "March 2027", "2027-03-06")]);
+    });
+
+    test("the plan start day is taken in South African time (23:30 UTC on 30 June is 1 July)", () => {
+        const app = { ...jan, paymentStartDate: "2027-06-30T23:30:00.000Z" };
+        assert.deepEqual(overdueMonths(app, "2027-07-07T08:00:00.000Z"), [month("july_2027", "July 2027", "2027-07-06")]);
+    });
+
+    test("a plan chosen in December 2026 starts in January 2027, due by 5 January", () => {
+        const dec = { ...jan, paymentStartDate: "2026-12-08T08:00:00.000Z" };
+        assert.deepEqual(overdueMonths(dec, "2027-01-05T08:00:00.000Z"), []);
+        assert.deepEqual(overdueMonths(dec, "2027-01-06T08:00:00.000Z"), [month("january_2027", "January 2027", "2027-01-05")]);
+    });
+
+    test("6-month plan: a month with any payment counts as paid; nothing is overdue once the balance is cleared", () => {
+        const six = { ...jan, paymentPlan: "sixMonths", payments: { january_2027: { paid: true, amount: 250 } } };
+        assert.deepEqual(overdueMonths(six, "2027-02-06T08:00:00.000Z"), [month("february_2027", "February 2027", "2027-02-05")]);
+        const cleared = { ...six, payments: { january_2027: { paid: true, amount: 2700 } } };
+        assert.deepEqual(overdueMonths(cleared, "2027-05-06T08:00:00.000Z"), []);
+    });
+
+    test("a legacy (pre-2027) application uses its N-months-from-start schedule", () => {
+        const legacy = approvedApp({ paymentPlan: "tenMonths", paymentStartDate: "2026-11-15T08:00:00.000Z" });
+        assert.deepEqual(overdueMonths(legacy, "2027-01-06T08:00:00.000Z"), [
+            month("november_2026", "November 2026", "2026-11-20"), month("december_2026", "December 2026", "2026-12-05"),
+            month("january_2027", "January 2027", "2027-01-05"),
+        ]);
+    });
+
+    test("nothing is overdue when not approved, upfront, no plan started, or fully paid", () => {
+        const now = "2027-06-10T08:00:00.000Z";
+        for (const status of ["deregistered", "rejected", "under-review", "submitted", undefined]) {
+            assert.deepEqual(overdueMonths({ ...jan, status }, now), [], String(status));
+        }
+        assert.deepEqual(overdueMonths({ ...jan, paymentPlan: "upfront" }, now), []);
+        assert.deepEqual(overdueMonths({ ...jan, paymentPlan: undefined }, now), []);
+        assert.deepEqual(overdueMonths({ ...jan, paymentStartDate: undefined }, now), []);
+        assert.deepEqual(overdueMonths({ ...jan, paymentStatus: "fully_paid" }, now), []);
+        assert.deepEqual(overdueMonths({ ...jan, tuitionPaid: true }, now), []);
+        assert.deepEqual(overdueMonths(null, now), []);
+    });
+
+    test("an unreadable time or start date flags nothing rather than everything", () => {
+        assert.deepEqual(overdueMonths(janToMar, "not a date"), []);
+        assert.deepEqual(overdueMonths({ ...jan, paymentStartDate: "garbage" }, "2027-06-10T08:00:00.000Z"), []);
     });
 });

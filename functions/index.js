@@ -236,55 +236,66 @@ exports.startReEnrolment = onCall(
     }
 );
 
+// Tuition push reminders (AMSA 2027 payment terms): on the 1st "due by the
+// 2nd", on the 3rd "not received yet, pay by the 5th". Only approved learners
+// with an unpaid month this month are notified (scheduledMonthDue).
+async function sendTuitionReminders(kind) {
+    const now = new Date();
+    const currentMonthDisplay = now.toLocaleString("en-ZA", { month: "long", year: "numeric", timeZone: "Africa/Johannesburg" });
+    const currentMonthKey = getMonthKey(now);
+
+    const snap = await admin.firestore().collection("applications")
+        .where("paymentStatus", "==", "application_paid")
+        .where("paymentPlan", "in", ["sixMonths", "tenMonths"])
+        .get();
+
+    let sent = 0; let skipped = 0;
+
+    for (const doc of snap.docs) {
+        try {
+            const student = doc.data();
+
+            if (!student.pushTokens || student.pushTokens.length === 0) {
+                skipped++; continue;
+            }
+
+            // Not approved (e.g. deregistered), not started, not scheduled
+            // this month, or already paid.
+            const due = scheduledMonthDue(student, currentMonthKey);
+            if (!due) {
+                skipped++; continue;
+            }
+            const result = await admin.messaging().sendEachForMulticast({
+                tokens: student.pushTokens,
+                notification: {
+                    title: kind === "grace" ? "Tuition Payment Reminder" : "Tuition Payment Due",
+                    // 10-month: the fixed amount (November can carry several
+                    // instalments); 6-month (flexible): the minimum and balance.
+                    body: reminderBody(student.firstName, currentMonthDisplay, due, kind),
+                },
+                webpush: {
+                    fcmOptions: { link: "/pages/applications.html" }
+                }
+            });
+
+            sent++;
+            console.log(`Notified ${doc.id} (${kind}) — ${result.successCount} sent, ${result.failureCount} failed`);
+        } catch (err) {
+            console.error(`Reminder failed for doc ${doc.id}:`, err.message);
+        }
+    }
+
+    console.log(`Tuition reminders (${kind}) complete — ${sent} notified, ${skipped} skipped`);
+}
+
 exports.sendMonthlyPaymentReminders = onSchedule(
     { schedule: "0 8 1 * *", timeZone: "Africa/Johannesburg" },
-    async () => {
-        const now = new Date();
-        const currentMonthDisplay = now.toLocaleString("en-ZA", { month: "long", year: "numeric" });
-        const currentMonthKey = getMonthKey(now);
+    () => sendTuitionReminders("due")
+);
 
-        const snap = await admin.firestore().collection("applications")
-            .where("paymentStatus", "==", "application_paid")
-            .where("paymentPlan", "in", ["sixMonths", "tenMonths"])
-            .get();
-
-        let sent = 0; let skipped = 0;
-
-        for (const doc of snap.docs) {
-            try {
-                const student = doc.data();
-
-                if (!student.pushTokens || student.pushTokens.length === 0) {
-                    skipped++; continue;
-                }
-
-                // Not started, not scheduled this month, or already paid.
-                const due = scheduledMonthDue(student, currentMonthKey);
-                if (!due) {
-                    skipped++; continue;
-                }
-                const result = await admin.messaging().sendEachForMulticast({
-                    tokens: student.pushTokens,
-                    notification: {
-                        title: "Tuition Payment Due",
-                        // 10-month: the fixed amount (November can carry several
-                        // instalments); 6-month (flexible): the minimum and balance.
-                        body: reminderBody(student.firstName, currentMonthDisplay, due),
-                    },
-                    webpush: {
-                        fcmOptions: { link: "/pages/applications.html" }
-                    }
-                });
-
-                sent++;
-                console.log(`Notified ${doc.id} — ${result.successCount} sent, ${result.failureCount} failed`);
-            } catch (err) {
-                console.error(`Reminder failed for doc ${doc.id}:`, err.message);
-            }
-        }
-
-        console.log(`Monthly reminder complete — ${sent} notified, ${skipped} skipped`);
-    }
+exports.sendGracePeriodReminders = onSchedule(
+    { schedule: "0 8 3 * *", timeZone: "Africa/Johannesburg" },
+    () => sendTuitionReminders("grace")
 );
 
 // ---------------------------------------------------------------------------

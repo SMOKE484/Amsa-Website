@@ -20,6 +20,8 @@ document.addEventListener('DOMContentLoaded', () => {
     // Re-enrolment helpers and the previous-year panel (admin.html loads them).
     const enrolmentRules = window.amsaEnrolmentRules;
     const historyPanel = window.amsaHistoryPanel;
+    // Overdue badge / filter for the Payments tab (applicationScripts/adminOverdue.js).
+    const overdue = window.amsaOverdue;
     if (!feeRules) console.error('[admin] feeRules.js did not load; fee amounts will show as R0.00');
 
     // Subject lists for each grade
@@ -1159,7 +1161,8 @@ document.addEventListener('DOMContentLoaded', () => {
         const searchValue = (paymentSearchInput.value || '').toLowerCase().trim();
         
         const paymentApplications = applications.filter(app => {
-            let statusMatch = paymentStatusValue === 'all' || (app.paymentStatus || PAYMENT_STATUS.PENDING) === paymentStatusValue;
+            let statusMatch = overdue ? overdue.matchesPaymentFilter(app, paymentStatusValue)
+                : paymentStatusValue === 'all' || (app.paymentStatus || PAYMENT_STATUS.PENDING) === paymentStatusValue;
             let planMatch = paymentPlanValue === 'all' || app.paymentPlan === paymentPlanValue;
             let searchMatch = searchValue === '' || 
                 `${app.firstName} ${app.lastName}`.toLowerCase().includes(searchValue) ||
@@ -1175,7 +1178,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const td = document.createElement('td');
             td.colSpan = 9;
             td.className = 'no-data';
-            td.textContent = 'No payment records found. Try resetting the filters.';
+            td.textContent = overdue ? overdue.emptyPaymentsMessage(paymentStatusValue)
+                : 'No payment records found. Try resetting the filters.';
             tr.appendChild(td);
             paymentsTableBody.appendChild(tr);
             return;
@@ -1217,6 +1221,11 @@ document.addEventListener('DOMContentLoaded', () => {
             spanPaymentStatus.className = `status-badge payment-status-${app.paymentStatus || PAYMENT_STATUS.PENDING}`;
             spanPaymentStatus.textContent = app.paymentStatus || PAYMENT_STATUS.PENDING;
             tdPaymentStatus.appendChild(spanPaymentStatus);
+            const overdueTag = overdue && overdue.overdueBadge(app);
+            if (overdueTag) {
+                tdPaymentStatus.appendChild(document.createTextNode(' '));
+                tdPaymentStatus.appendChild(overdueTag);
+            }
             row.appendChild(tdPaymentStatus);
             
             const tdTotalAmount = document.createElement('td');

@@ -2678,3 +2678,10 @@ body.density-compact .detail-card {
     margin: 0;
     overflow-wrap: anywhere;
 }
+
+/* FEES-2027 phase 5: a learner who missed a payment's 5th (adminOverdue.js) */
+.status-badge.status-overdue {
+    background-color: #b02a37;
+    color: #fff;
+    cursor: help;
+}

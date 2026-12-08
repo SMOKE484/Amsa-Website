@@ -336,6 +336,8 @@ function planPaymentUpdate({ application, metadata, paystack, reference, nowIso 
 // null when nothing is due: no saved start date, the month isn't in their
 // schedule, or it's already paid.
 function scheduledMonthDue(application, monthKey) {
+    // Deregistered, rejected or not-yet-approved learners get no reminder.
+    if (application.status !== "approved") return null;
     if (!application.paymentStartDate) return null;
     const month = getScheduledMonthKeys(application.paymentStartDate, application.paymentPlan, application.enrolmentYear)
         .find((m) => m.key === monthKey);
@@ -357,15 +359,93 @@ function scheduledMonthDue(application, monthKey) {
 }
 
 // The push reminder's text for what scheduledMonthDue says is due.
-function reminderBody(firstName, monthDisplay, due) {
+// kind "due" (the 1st of the month): due by the 2nd. kind "grace" (the 3rd):
+// not received yet, the 5th is the last day before deregistration (AMSA 2027
+// fee invoice, payment terms).
+function reminderBody(firstName, monthDisplay, due, kind = "due") {
     const hi = `Hi ${firstName || "there"}`;
+    const what = due.flexible ? "payment" : `instalment of ${formatRands(due.amountCents)}`;
+    let detail = "";
     if (due.flexible) {
-        return due.isLast
-            ? `${hi}, your ${monthDisplay} payment is due today: ${formatRands(due.balanceCents)} to clear your balance.`
-            : `${hi}, your ${monthDisplay} payment is due today: at least ${formatRands(due.minCents)} ` +
-              `(balance ${formatRands(due.balanceCents)}).`;
+        detail = due.isLast
+            ? `${formatRands(due.balanceCents)} to clear your balance`
+            : `at least ${formatRands(due.minCents)}, balance ${formatRands(due.balanceCents)}`;
     }
-    return `${hi}, your ${monthDisplay} instalment of ${formatRands(due.amountCents)} is due today.`;
+    if (kind === "grace") {
+        return `${hi}, we haven't received your ${monthDisplay} ${what} yet${detail ? ` (${detail})` : ""}. ` +
+            "Please pay by the 5th to avoid being deregistered.";
+    }
+    if (!due.flexible) return `${hi}, your ${monthDisplay} ${what} is due by the 2nd.`;
+    return due.isLast
+        ? `${hi}, your ${monthDisplay} payment is due by the 2nd: ${detail}.`
+        : `${hi}, your ${monthDisplay} payment is due by the 2nd: at least ${formatRands(due.minCents)} ` +
+          `(balance ${formatRands(due.balanceCents)}).`;
+}
+
+// Payment terms (AMSA 2027 fee invoice): due by the 2nd, last day the 5th.
+const LAST_DAY_TO_PAY = 5;
+// A learner who chooses a plan after a month's 5th gets this many days to pay
+// that month (owner, 2026-12-08), so joining late never flags them at once.
+const DAYS_TO_PAY_AFTER_JOINING = 5;
+const MONTH_NAMES = ["january", "february", "march", "april", "may", "june", "july",
+    "august", "september", "october", "november", "december"];
+
+// { year, month (0-11), day } of an instant in South Africa, or null.
+function sastDate(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: TIME_ZONE, year: "numeric", month: "numeric", day: "numeric" })
+        .formatToParts(d);
+    const get = (type) => Number(parts.find((p) => p.type === type).value);
+    return { year: get("year"), month: get("month") - 1, day: get("day") };
+}
+
+// A South African calendar day as a UTC "day number" (days since 1970), so
+// days can be compared and added across month ends.
+function dayNumber(year, month, day) {
+    return Date.UTC(year, month, day) / 86400000;
+}
+
+function isoDay(n) {
+    return new Date(n * 86400000).toISOString().slice(0, 10);
+}
+
+/**
+ * The scheduled months of an approved 6- or 10-month plan that weren't paid
+ * by their last day (the end of the 5th, South African time), as
+ * [{key, label, dueDate}] in schedule order; dueDate is the last day to pay
+ * ("2027-04-05"). A month whose plan was chosen after its 5th is due
+ * DAYS_TO_PAY_AFTER_JOINING days after the plan was chosen instead.
+ * Nothing is overdue when the application isn't approved, has no started
+ * monthly plan, is fully paid, or (6-month) has no balance left.
+ * Twin of overdueMonths in applicationScripts/feeRules.js (parity-tested).
+ */
+function overdueMonths(application, nowIso) {
+    if (!application || application.status !== "approved") return [];
+    const plan = application.paymentPlan;
+    if (!PLAN_MONTHS[plan] || !application.paymentStartDate) return [];
+    if (application.paymentStatus === "fully_paid" || application.tuitionPaid === true) return [];
+    const now = new Date(nowIso).getTime();
+    const start = sastDate(application.paymentStartDate);
+    if (Number.isNaN(now) || !start) return [];
+
+    const schedule = getScheduledMonthKeys(application.paymentStartDate, plan, application.enrolmentYear);
+    const payments = application.payments || {};
+    const isPaid = (key) => Boolean(payments[key] && payments[key].paid === true);
+    if (plan === "sixMonths" && paidTuitionCents(application) >= subjectTotalCents(subjectCountOf(application), plan)) {
+        return [];
+    }
+    const joinedDay = dayNumber(start.year, start.month, start.day) + DAYS_TO_PAY_AFTER_JOINING;
+    const overdue = [];
+    for (const m of schedule) {
+        if (isPaid(m.key)) continue;
+        const [name, year] = m.key.split("_");
+        const lastDay = Math.max(dayNumber(Number(year), MONTH_NAMES.indexOf(name), LAST_DAY_TO_PAY), joinedDay);
+        // Overdue from midnight (SAST, UTC+2) at the end of the last day.
+        const overdueFrom = (lastDay + 1) * 86400000 - 2 * 3600000;
+        if (now >= overdueFrom) overdue.push({ key: m.key, label: m.label, dueDate: isoDay(lastDay) });
+    }
+    return overdue;
 }
 
 // Paystack returns the metadata our client attached; accept it as an object
@@ -413,6 +493,7 @@ module.exports = {
     planPaymentUpdate,
     scheduledMonthDue,
     reminderBody,
+    overdueMonths,
     FLEXIBLE_MINIMUM_CENTS,
     paidTuitionCents,
     flexibleMonthBounds,

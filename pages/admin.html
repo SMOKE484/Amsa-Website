@@ -226,6 +226,7 @@
                                     <option value="pending">Payment Pending</option>
                                     <option value="application_paid">App Fee Paid</option>
                                     <option value="fully_paid">Fully Paid</option>
+                                    <option value="overdue">Overdue (not paid by the 5th)</option>
                                 </select>
                                 <select id="paymentPlanFilter">
                                     <option value="all">All Payment Plans</option>
@@ -781,7 +782,9 @@
         import * as feeRules from "../applicationScripts/feeRules.js";
         import * as enrolmentRules from "../applicationScripts/enrolmentRules.js";
         import { mountHistoryPanel } from "../applicationScripts/historyPanel.js";
+        import * as overdue from "../applicationScripts/adminOverdue.js";
         window.amsaFeeRules = feeRules;
+        window.amsaOverdue = overdue;
         window.amsaEnrolmentRules = enrolmentRules;
         window.amsaHistoryPanel = { mountHistoryPanel };
     </script>

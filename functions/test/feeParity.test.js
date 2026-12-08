@@ -158,4 +158,39 @@ describe("browser feeRules.js matches the server's paymentRules.js", () => {
         assert.ok(match, "currentEnrolmentYear() not found in firestore.rules");
         assert.equal(Number(match[1]), server.ENROLMENT_YEAR);
     });
+
+    test("same overdue months for every plan, start, payment pattern, status and time", () => {
+        const statuses = ["approved", "deregistered", "submitted"];
+        const starts = ["2026-12-08T08:00:00.000Z", "2027-01-02T08:00:00.000Z", "2027-03-01T08:00:00.000Z",
+            "2027-06-30T23:30:00.000Z", "2027-07-20T10:00:00.000Z", "2027-11-04T08:00:00.000Z", "garbage"];
+        // Every hour around midnight SAST on the 5th/6th, plus a spread across the year.
+        const nows = ["2027-01-05T21:59:59.999Z", "2027-01-05T22:00:00.000Z", "2027-03-06T21:59:00.000Z",
+            "2027-07-25T21:59:59.000Z", "2027-07-25T22:00:00.000Z", "2027-12-31T08:00:00.000Z", "not a date"];
+        for (let m = 0; m < 12; m++) nows.push(new Date(Date.UTC(2027, m, 6, 8)).toISOString());
+        let checked = 0;
+        for (const paymentPlan of ["sixMonths", "tenMonths", "upfront"]) {
+            for (const paymentStartDate of starts) {
+                for (const enrolmentYear of [2027, undefined]) {
+                    const schedule = server.getScheduledMonthKeys(
+                        paymentStartDate === "garbage" ? "2027-01-01" : paymentStartDate, paymentPlan, enrolmentYear);
+                    const patterns = [{}, { [schedule[0] && schedule[0].key]: { paid: true, amount: 250 } },
+                        { [schedule[1] && schedule[1].key]: { paid: true, amount: 300 } },
+                        { [schedule[0] && schedule[0].key]: { paid: true, amount: 4500 } }];
+                    for (const payments of patterns) {
+                        for (const status of statuses) {
+                            const app = { status, paymentStatus: "application_paid", paymentPlan, paymentStartDate,
+                                enrolmentYear, payments, selectedSubjects: ["a", "b", "c", "d"] };
+                            for (const now of nows) {
+                                assert.deepEqual(browser.overdueMonths(app, now), server.overdueMonths(app, now),
+                                    `${JSON.stringify(app)} at ${now}`);
+                                checked++;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert.deepEqual(browser.overdueMonths(null, nows[0]), []);
+        assert.ok(checked > 3000);
+    });
 });

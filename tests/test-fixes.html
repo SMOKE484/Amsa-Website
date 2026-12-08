@@ -1355,6 +1355,170 @@
         );
 
         // ════════════════════════════════════════════════════════════════════════
+        // PAYMENT TERMS & OVERDUE (FEES-2027 phase 5) — due by the 2nd, last day
+        // the 5th; a month not paid by then is overdue (overdueMonths in
+        // feeRules.js, parity-tested against the server in feeParity.test.js).
+        // ════════════════════════════════════════════════════════════════════════
+
+        // 2 subjects, 10 months from January 2027 (chosen in December 2026).
+        const tenFromJan = (overrides = {}) => ({ ...approvedApp, enrolmentYear: 2027, paymentPlan: 'tenMonths',
+            paymentStartDate: '2026-12-08T08:00:00.000Z',
+            payments: { january_2027: { paid: true, amount: 300 }, february_2027: { paid: true, amount: 300 },
+                march_2027: { paid: true, amount: 300 } }, ...overrides });
+        const overdueAlert = () => document.getElementById('monthlyPayments').querySelector('[role="alert"]');
+        const rowText = (label) => {
+            const btn = document.querySelector(`#monthlyPayments [data-month="${label}"]`);
+            assert(btn, `No row for ${label}`);
+            return btn.parentElement.textContent;
+        };
+
+        await test(
+            'Overdue — an April instalment not paid by 5 April shows an alert naming the month and the date it was due',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                generateMonthlyPayments(tenFromJan(), 'tenMonths', new Date('2027-04-10T08:00:00.000Z'));
+                const alert = overdueAlert();
+                // (The stub block is hidden, so presence of the role=alert element is checked, not visibility.)
+                assert(alert, 'An overdue alert should be shown');
+                assert(/April 2027/.test(alert.textContent), `The alert should name April 2027: ${alert && alert.textContent}`);
+                assert(/5 April 2027/.test(alert.textContent), `The alert should say it was due by 5 April 2027: ${alert.textContent}`);
+                assert(/deregister/i.test(alert.textContent), `The alert should warn about deregistration: ${alert.textContent}`);
+                assert(/overdue/i.test(rowText('April 2027')), `April's row should say it is overdue: ${rowText('April 2027')}`);
+                assert(!/overdue/i.test(rowText('May 2027')), 'May is not due yet, so its row should not say overdue');
+                assert(!/overdue/i.test(rowText('March 2027')), 'March is paid, so its row should not say overdue');
+            }
+        );
+
+        await test(
+            'Overdue — on the 4th the month is due but not overdue: no alert, payment terms still shown',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                generateMonthlyPayments(tenFromJan(), 'tenMonths', new Date('2027-04-04T08:00:00.000Z'));
+                assert(!overdueAlert(), 'There should be no overdue alert before the 5th has passed');
+                const text = document.getElementById('monthlyPayments').textContent;
+                assert(/2nd/.test(text) && /5th/.test(text), `The payment terms (2nd / 5th) should be shown: ${text}`);
+                assert(/R150/.test(text), 'The terms should say re-registering costs R150');
+            }
+        );
+
+        await test(
+            'Overdue — several missed months on the flexible 6-month plan are all listed in the alert and their rows',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                const app = tenFromJan({ paymentPlan: 'sixMonths', payments: { january_2027: { paid: true, amount: 450 } } });
+                generateMonthlyPayments(app, 'sixMonths', new Date('2027-03-06T08:00:00.000Z'));
+                const alert = overdueAlert();
+                assert(alert && /February 2027/.test(alert.textContent) && /March 2027/.test(alert.textContent),
+                    `The alert should list February and March: ${alert && alert.textContent}`);
+                assert(/overdue/i.test(rowText('February 2027')) && /overdue/i.test(rowText('March 2027')), 'Both rows should say overdue');
+                assert(!/overdue/i.test(rowText('April 2027')), 'April is not due yet');
+            }
+        );
+
+        await test(
+            'Overdue — without a time given, the dashboard uses today (a plan far in the past is overdue)',
+            'live execution',
+            async () => {
+                const { generateMonthlyPayments } = await import('../applicationScripts/payments.js');
+                generateMonthlyPayments({ ...approvedApp, paymentPlan: 'tenMonths', paymentStartDate: '2020-01-10T08:00:00.000Z', payments: {} }, 'tenMonths');
+                assert(overdueAlert(), 'A 2020 plan with nothing paid should be overdue today');
+            }
+        );
+
+        await test(
+            'Overdue — dates are shown as "5 April 2027"',
+            'live execution',
+            async () => {
+                const { formatDueDate } = await import('../applicationScripts/feeRules.js');
+                assert(formatDueDate('2027-04-05') === '5 April 2027', formatDueDate('2027-04-05'));
+                assert(formatDueDate('2027-12-31') === '31 December 2027', formatDueDate('2027-12-31'));
+                assert(formatDueDate('bad') === 'bad', 'An unreadable date is shown as it is');
+            }
+        );
+
+        await test(
+            'Reminders — the 1st-of-month reminder says "due" and a new one on the 3rd says "grace"',
+            'source verification (Cloud Function scheduling cannot run in a browser)',
+            async () => {
+                const src = (await fetch('../functions/index.js').then(r => r.text())).replace(/\r\n/g, '\n');
+                assert(/schedule: "0 8 1 \* \*"[^]*?sendTuitionReminders\("due"\)/.test(src), 'The 1st (08:00) should send the "due" reminder');
+                assert(/schedule: "0 8 3 \* \*"[^]*?sendTuitionReminders\("grace"\)/.test(src), 'The 3rd (08:00) should send the "grace" reminder');
+            }
+        );
+
+        await test(
+            'Admin overdue — a learner with an unpaid April gets an "Overdue" badge naming the month and due date',
+            'live execution',
+            async () => {
+                const { overdueBadge } = await import('../applicationScripts/adminOverdue.js');
+                const badge = overdueBadge(tenFromJan(), new Date('2027-04-10T08:00:00.000Z'));
+                assert(badge, 'A badge should be returned');
+                assert(/overdue/i.test(badge.textContent) && /April 2027/.test(badge.textContent), `Badge text: ${badge.textContent}`);
+                assert(/5 April 2027/.test(badge.title), `The badge's tooltip should give the due date: ${badge.title}`);
+                const two = overdueBadge(tenFromJan({ payments: {} }), new Date('2027-02-10T08:00:00.000Z'));
+                assert(/2 months/.test(two.textContent), `Two missed months should say "2 months": ${two.textContent}`);
+                assert(/January 2027/.test(two.title) && /February 2027/.test(two.title), `Tooltip should list both: ${two.title}`);
+            }
+        );
+
+        await test(
+            'Admin overdue — no badge when nothing is overdue, the plan is paid up, or the learner is not approved',
+            'live execution',
+            async () => {
+                const { overdueBadge } = await import('../applicationScripts/adminOverdue.js');
+                const now = new Date('2027-04-10T08:00:00.000Z');
+                assert(overdueBadge(tenFromJan(), new Date('2027-04-04T08:00:00.000Z')) === null, 'On the 4th April is not overdue yet');
+                assert(overdueBadge(tenFromJan({ paymentStatus: 'fully_paid' }), now) === null, 'Fully paid: no badge');
+                assert(overdueBadge(tenFromJan({ status: 'deregistered' }), now) === null, 'Deregistered: no overdue badge');
+                assert(overdueBadge({ ...approvedApp, paymentPlan: 'upfront' }, now) === null, 'Upfront: no badge');
+            }
+        );
+
+        await test(
+            'Admin overdue — the "Overdue" payment filter keeps only overdue learners; the other filters still match paymentStatus',
+            'live execution',
+            async () => {
+                const { matchesPaymentFilter } = await import('../applicationScripts/adminOverdue.js');
+                const now = new Date('2027-04-10T08:00:00.000Z');
+                const late = tenFromJan(); const onTime = tenFromJan({ payments: { ...tenFromJan().payments, april_2027: { paid: true, amount: 300 } } });
+                assert(matchesPaymentFilter(late, 'overdue', now) === true, 'An overdue learner matches "overdue"');
+                assert(matchesPaymentFilter(onTime, 'overdue', now) === false, 'A learner who paid April does not');
+                assert(matchesPaymentFilter(late, 'all', now) && matchesPaymentFilter(late, 'application_paid', now), '"all" and the status still match');
+                assert(!matchesPaymentFilter(late, 'fully_paid', now), 'A different status does not match');
+                assert(matchesPaymentFilter({ ...approvedApp, paymentStatus: undefined }, 'pending', now), 'A missing paymentStatus counts as pending');
+            }
+        );
+
+        await test(
+            'Admin overdue — an empty "Overdue" filter says nobody is overdue; other empty filters suggest resetting',
+            'live execution',
+            async () => {
+                const { emptyPaymentsMessage } = await import('../applicationScripts/adminOverdue.js');
+                assert(/no overdue payments/i.test(emptyPaymentsMessage('overdue')), emptyPaymentsMessage('overdue'));
+                assert(/reset/i.test(emptyPaymentsMessage('fully_paid')), emptyPaymentsMessage('fully_paid'));
+            }
+        );
+
+        await test(
+            'Admin overdue — admin.html offers the Overdue payment filter and admin.js uses the shared overdue module',
+            'source verification (admin.js runs in a closure and cannot be imported)',
+            async () => {
+                const html = await fetch('../pages/admin.html').then(r => r.text());
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                const option = [...doc.querySelectorAll('#paymentStatusFilter option')].find(o => o.value === 'overdue');
+                assert(option && /overdue/i.test(option.textContent), 'The payment status filter should have an Overdue option');
+                assert(/adminOverdue\.js/.test(html), 'admin.html should load adminOverdue.js');
+                const admin = await fetch('../scripts/admin.js').then(r => r.text());
+                assert(/overdue\.matchesPaymentFilter\(/.test(admin), 'renderPayments should filter with matchesPaymentFilter');
+                assert(/overdue\.overdueBadge\(/.test(admin), 'renderPayments should show overdueBadge');
+                assert(/overdue\.emptyPaymentsMessage\(/.test(admin), 'renderPayments should use emptyPaymentsMessage');
+            }
+        );
+
+        // ════════════════════════════════════════════════════════════════════════
         // MEDIUM PRIORITY BUGS
         // ════════════════════════════════════════════════════════════════════════
 

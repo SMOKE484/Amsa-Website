@@ -258,3 +258,69 @@ export function tuitionSummary(application) {
     }
     return { totalCents, paidCents, balanceCents: Math.max(totalCents - paidCents, 0), lastPaymentDate };
 }
+
+// Payment terms (AMSA 2027 fee invoice): due by the 2nd, last day the 5th.
+export const LAST_DAY_TO_PAY = 5;
+// A learner who chooses a plan after a month's 5th gets this many days to pay
+// that month, so joining late never flags them at once.
+export const DAYS_TO_PAY_AFTER_JOINING = 5;
+const MONTH_NAMES = ['january', 'february', 'march', 'april', 'may', 'june', 'july',
+    'august', 'september', 'october', 'november', 'december'];
+
+function sastDate(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    const parts = new Intl.DateTimeFormat('en-US', { timeZone: TIME_ZONE, year: 'numeric', month: 'numeric', day: 'numeric' })
+        .formatToParts(d);
+    const get = (type) => Number(parts.find((p) => p.type === type).value);
+    return { year: get('year'), month: get('month') - 1, day: get('day') };
+}
+
+// A South African calendar day as days since 1970, so days can be compared
+// and added across month ends.
+function dayNumber(year, month, day) {
+    return Date.UTC(year, month, day) / 86400000;
+}
+
+/**
+ * The scheduled months of an approved 6- or 10-month plan that weren't paid
+ * by the end of the 5th (South African time), as [{key, label, dueDate}];
+ * dueDate is the last day to pay ("2027-04-05"). A month whose plan was
+ * chosen after its 5th is due DAYS_TO_PAY_AFTER_JOINING days later instead.
+ * Twin of overdueMonths in functions/paymentRules.js (parity-tested).
+ */
+export function overdueMonths(application, nowIso = new Date().toISOString()) {
+    if (!application || application.status !== 'approved') return [];
+    const plan = application.paymentPlan;
+    if (!PLAN_MONTHS[plan] || !application.paymentStartDate) return [];
+    if (application.paymentStatus === 'fully_paid' || application.tuitionPaid === true) return [];
+    const now = new Date(nowIso).getTime();
+    const start = sastDate(application.paymentStartDate);
+    if (Number.isNaN(now) || !start) return [];
+
+    const schedule = getScheduledMonthKeys(application.paymentStartDate, plan, application.enrolmentYear);
+    const payments = application.payments || {};
+    const isPaid = (key) => Boolean(payments[key] && payments[key].paid === true);
+    if (plan === 'sixMonths' && paidTuitionCents(application) >= subjectTotalCents(subjectCountOf(application), plan)) {
+        return [];
+    }
+    const joinedDay = dayNumber(start.year, start.month, start.day) + DAYS_TO_PAY_AFTER_JOINING;
+    const overdue = [];
+    for (const m of schedule) {
+        if (isPaid(m.key)) continue;
+        const [name, year] = m.key.split('_');
+        const lastDay = Math.max(dayNumber(Number(year), MONTH_NAMES.indexOf(name), LAST_DAY_TO_PAY), joinedDay);
+        const overdueFrom = (lastDay + 1) * 86400000 - 2 * 3600000; // midnight SAST (UTC+2)
+        if (now >= overdueFrom) {
+            overdue.push({ key: m.key, label: m.label, dueDate: new Date(lastDay * 86400000).toISOString().slice(0, 10) });
+        }
+    }
+    return overdue;
+}
+
+// "2027-04-05" -> "5 April 2027"
+export function formatDueDate(dueDate) {
+    const [y, m, d] = String(dueDate).split('-').map(Number);
+    const name = MONTH_NAMES[m - 1];
+    return name ? `${d} ${name[0].toUpperCase()}${name.slice(1)} ${y}` : String(dueDate);
+}

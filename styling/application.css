@@ -3126,3 +3126,47 @@ textarea:focus-visible {
     color: var(--danger);
     font-weight: var(--font-weight-semibold);
 }
+
+/* FEES-2027 phase 5: overdue months and payment terms (payments.js) */
+.overdue-alert {
+    display: block; /* .alert is flex: keep the title inline with the text */
+    margin-bottom: 20px;
+    line-height: 1.5;
+}
+
+.overdue-tag {
+    display: inline-block;
+    margin-left: 8px;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: #b02a37;
+    color: #fff;
+    font-size: 0.75rem;
+    font-weight: 600;
+    vertical-align: middle;
+}
+
+.payment-terms {
+    margin-top: 20px;
+    padding: 15px 18px;
+    border-left: 4px solid var(--navy, #1a2b4c);
+    background: #f8f9fa;
+    border-radius: 6px;
+    color: #333;
+}
+
+.payment-terms h5 {
+    margin: 0 0 8px;
+    font-size: 1rem;
+    color: var(--navy, #1a2b4c);
+}
+
+.payment-terms ul {
+    margin: 0;
+    padding-left: 20px;
+}
+
+.payment-terms li {
+    margin-bottom: 4px;
+    font-size: 0.9rem;
+}

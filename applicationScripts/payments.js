@@ -1,7 +1,7 @@
 import { elements } from './constants.js';
 import { showToast } from './utilities.js';
 import { showSection } from './ui.js';
-import { clampSubjectCount, subjectTotalCents, monthlyInstalmentCents, registrationBreakdownCents, upfrontSavingCents, formatRands, scheduleFor, monthLabelToKey, describeSchedule, suggestedFirstMonthCents, FLEXIBLE_MINIMUM_CENTS, flexibleMonthBounds, checkFlexibleAmount, checkFlexibleCents, parseRandsToCents, paidTuitionCents } from './feeRules.js';
+import { clampSubjectCount, subjectTotalCents, monthlyInstalmentCents, registrationBreakdownCents, upfrontSavingCents, formatRands, scheduleFor, monthLabelToKey, describeSchedule, suggestedFirstMonthCents, FLEXIBLE_MINIMUM_CENTS, flexibleMonthBounds, checkFlexibleAmount, checkFlexibleCents, parseRandsToCents, paidTuitionCents, overdueMonths, formatDueDate, FEES_CENTS } from './feeRules.js';
 
 // Prices come from feeRules.js, the browser's only fee table (the server
 // re-checks every amount in verifyPaystackPayment).
@@ -865,7 +865,53 @@ function showDashboardSection(applicationData) {
 
 // Generate the monthly payment rows for the student's schedule (the same
 // schedule the server enforces: feeRules.getScheduledMonthKeys).
-export function generateMonthlyPayments(applicationData, paymentPlan) {
+// "Overdue" tag next to a month's name in the list.
+function overdueTag() {
+    const tag = document.createElement('span');
+    tag.className = 'overdue-tag';
+    tag.textContent = 'Overdue';
+    return tag;
+}
+
+// Alert for months not paid by their last day (overdueMonths in feeRules.js);
+// nothing when none are overdue.
+function renderOverdueAlert(container, overdue) {
+    if (overdue.length === 0) return;
+    const alert = document.createElement('div');
+    alert.className = 'alert alert-danger overdue-alert';
+    alert.setAttribute('role', 'alert');
+    const title = document.createElement('strong');
+    title.textContent = overdue.length === 1 ? 'Payment overdue: ' : 'Payments overdue: ';
+    alert.appendChild(title);
+    const months = overdue.map((m) => `${m.label} (due by ${formatDueDate(m.dueDate)})`).join(', ');
+    alert.appendChild(document.createTextNode(`${months}. Please pay as soon as possible, or contact AMSA. `
+        + `Learners who don't pay by the 5th may be deregistered, and re-registering costs ${formatRands(FEES_CENTS.registration.reregistration)}.`));
+    container.appendChild(alert);
+}
+
+// AMSA's payment terms (2027 fee invoice), shown under every monthly plan.
+function renderPaymentTerms(container) {
+    const terms = document.createElement('div');
+    terms.className = 'payment-terms';
+    const title = document.createElement('h5');
+    title.textContent = 'Payment terms';
+    terms.appendChild(title);
+    const list = document.createElement('ul');
+    [
+        'Payments must be made by the 2nd of every month.',
+        'If you miss the 2nd, you can still pay until the 5th of the same month.',
+        `If a payment isn't made by the 5th, the learner will be deregistered. Re-registration costs ${formatRands(FEES_CENTS.registration.reregistration)}.`,
+        'If you chose your plan after the 5th, that month is due within 5 days.',
+    ].forEach((text) => {
+        const li = document.createElement('li');
+        li.textContent = text;
+        list.appendChild(li);
+    });
+    terms.appendChild(list);
+    container.appendChild(terms);
+}
+
+export function generateMonthlyPayments(applicationData, paymentPlan, now = new Date()) {
     const monthlyPaymentsContainer = document.getElementById('monthlyPayments');
     if (!monthlyPaymentsContainer) {
         console.error('Monthly payments container not found');
@@ -890,8 +936,13 @@ export function generateMonthlyPayments(applicationData, paymentPlan) {
         return;
     }
 
+    const overdue = overdueMonths(applicationData, now.toISOString());
+    const overdueKeys = new Set(overdue.map((m) => m.key));
+    renderOverdueAlert(monthlyPaymentsContainer, overdue);
+
     if (paymentPlan === 'sixMonths') {
-        renderFlexibleMonths(monthlyPaymentsContainer, applicationData, schedule);
+        renderFlexibleMonths(monthlyPaymentsContainer, applicationData, schedule, overdueKeys);
+        renderPaymentTerms(monthlyPaymentsContainer);
         return;
     }
 
@@ -932,7 +983,7 @@ export function generateMonthlyPayments(applicationData, paymentPlan) {
         monthItem.className = 'month-payment-item';
         monthItem.innerHTML = `
             <div class="month-info">
-                <span class="month-name">${month.label}</span>
+                <span class="month-name">${month.label}</span>${overdueKeys.has(month.key) && !isPaid ? '<span class="overdue-tag">Overdue</span>' : ''}
                 <span class="month-amount">${amount}</span>
                 <small>${coverage}</small>
             </div>
@@ -961,6 +1012,7 @@ export function generateMonthlyPayments(applicationData, paymentPlan) {
         <small>${monthsCount} instalments of R${monthlyCalculation.monthlyDisplayAmount}</small>
     `;
     monthlyPaymentsContainer.appendChild(totalSection);
+    renderPaymentTerms(monthlyPaymentsContainer);
 }
 
 const monthInputId = (label) => `amount-${monthLabelToKey(label)}`;
@@ -969,7 +1021,7 @@ const monthInputId = (label) => `amount-${monthLabelToKey(label)}`;
 // with the even split of what's left), its limits, and an inline error; Pay
 // stays disabled until the amount is valid (data-blocked when nothing is due, so ui.js keeps it disabled). The last month is
 // fixed at the balance. The server re-checks every bound.
-function renderFlexibleMonths(container, applicationData, schedule) {
+function renderFlexibleMonths(container, applicationData, schedule, overdueKeys = new Set()) {
     const subjectCount = applicationData.selectedSubjects?.length || 0;
     const totalCents = subjectTotalCents(subjectCount, 'sixMonths');
     const paidCents = paidTuitionCents(applicationData);
@@ -1010,6 +1062,7 @@ function renderFlexibleMonths(container, applicationData, schedule) {
         name.className = 'month-name';
         name.textContent = month.label;
         info.appendChild(name);
+        if (!isPaid && overdueKeys.has(month.key)) info.appendChild(overdueTag());
 
         if (isPaid) {
             const paid = document.createElement('span');
