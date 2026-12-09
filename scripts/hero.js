@@ -79,20 +79,49 @@
   gem.addEventListener('loadedmetadata', onScroll);
   render();
 
-  // Phones (iOS Safari especially) only load video data after the first touch.
-  // Playing and pausing each video once on that touch makes scrubbing work.
+  // Phones (iOS Safari especially) only show video frames once the video has
+  // played. Playing and pausing it once makes scrubbing work; render() then
+  // moves it back to the frame that matches the scroll position.
   var primed = false;
+  function primeVideo(v) {
+    v.muted = true;
+    var pr = v.play();
+    if (pr && pr.then) {
+      pr.then(function () { v.pause(); onScroll(); }).catch(function () {
+        // e.g. iPhone Low Power Mode refuses to play; the hero still shows the
+        // frames the browser has, so this is only worth a note.
+        console.warn('[hero] could not prime ' + v.id + ' for scrubbing');
+      });
+    }
+  }
   function prime() {
     if (primed) return;
     primed = true;
-    [flow, gem].forEach(function (v) {
-      var t = v.currentTime;
-      v.muted = true;
-      var pr = v.play();
-      if (pr && pr.then) pr.then(function () { v.pause(); v.currentTime = t; onScroll(); }).catch(function () {});
-    });
+    [flow, gem].forEach(primeVideo);
   }
   window.addEventListener('touchstart', prime, { passive: true, once: true });
   window.addEventListener('pointerdown', prime, { once: true });
+
+  // Scrubbing needs every frame on the device. Streamed, a video only has the
+  // piece around each seek, and iPhones (every iPhone browser uses Safari's
+  // engine) fetch very little ahead, so a scroll outran the download and the
+  // end of the animation (the finished logo) never showed (BUG-28). Download
+  // each video in full once and play it from memory. Until then, and if the
+  // download fails, it keeps streaming the file as before.
+  function loadFully(v) {
+    var src = v.getAttribute('src');
+    if (!window.fetch || !window.URL || !URL.createObjectURL) return;
+    fetch(src).then(function (res) {
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.blob();
+    }).then(function (blob) {
+      v.src = URL.createObjectURL(blob);   // loadedmetadata -> onScroll puts it back on the right frame
+      if (primed) primeVideo(v);           // the new source needs priming again on iPhone
+    }).catch(function (err) {
+      console.warn('[hero] could not download ' + src + ' in full, streaming it instead: ' + err.message);
+    });
+  }
+  loadFully(flow);
+  loadFully(gem);
 
 })();

@@ -3280,10 +3280,95 @@
                         const found = visibleLinks(hero, name);
                         assert(found.length === 1 && pathOf(found[0]) === target, `Hero "${name}" link missing or wrong`);
                     }
-                    for (const v of hero.querySelectorAll('video')) {
-                        assert((await fetch(v.currentSrc || v.src, { method: 'HEAD' })).ok, `Hero video ${v.src} is missing`);
+                    // The page's own <video src> files (once downloaded, the elements play an in-memory blob: copy).
+                    const page = await fetch('../index.html').then(r => r.text());
+                    const files = [...page.matchAll(/<video[^>]*\ssrc="([^"]+)"/g)].map(m => m[1]);
+                    assert(files.length === 2, `index.html has ${files.length} hero videos`);
+                    for (const f of files) {
+                        assert((await fetch(new URL(f, new URL('../index.html', location.href)), { method: 'HEAD' })).ok, `Hero video ${f} is missing`);
                     }
                 } finally { frame.remove(); }
+            }
+        );
+
+        // BUG-28 — on iPhone the hero animation never reached the finished logo.
+        // The videos streamed only the piece around each seek, so a scroll
+        // outran the download and left gaps (the end, with the logo, last).
+        await test(
+            'Bug 28 — the hero downloads each video in full, so every frame (up to the finished logo) is ready when you scroll',
+            'live execution (index.html in an iframe)',
+            async () => {
+                const frame = await loadPage('../index.html', 390, 844);
+                try {
+                    const win = frame.contentWindow, doc = frame.contentDocument;
+                    const videos = [doc.getElementById('amsa-flow'), doc.getElementById('amsa-gem')];
+                    const fullyLoaded = (v) => v.currentSrc.startsWith('blob:') && v.duration > 0 &&
+                        v.buffered.length === 1 && v.buffered.start(0) === 0 && v.buffered.end(0) >= v.duration - 0.05;
+                    const deadline = Date.now() + 20000;
+                    while (!videos.every(fullyLoaded) && Date.now() < deadline) await new Promise(r => setTimeout(r, 200));
+                    for (const v of videos) {
+                        assert(fullyLoaded(v), `${v.id} is not fully on the device (src ${v.currentSrc.slice(0, 40)}, ${v.buffered.length} buffered ranges)`);
+                    }
+                    const gem = videos[1];
+                    const hero = doc.getElementById('amsa-hero');
+                    win.scrollTo(0, hero.offsetTop + hero.offsetHeight - win.innerHeight);
+                    win.dispatchEvent(new win.Event('scroll'));
+                    await nextFrames(win, 3);
+                    if (gem.seeking) await new Promise(r => gem.addEventListener('seeked', r, { once: true }));
+                    assert(gem.currentTime > gem.duration - 0.5, `At the end of the hero the video is at ${gem.currentTime}s of ${gem.duration}s`);
+                    assert(gem.readyState >= 2, `The final frame is not ready to show (readyState ${gem.readyState})`);
+                } finally { frame.remove(); }
+            }
+        );
+
+        // The failure path: if the full download fails, the hero keeps streaming
+        // the file (no blank video, no crash) and still responds to scrolling.
+        function heroSandbox(fetchStub) {
+            return new Promise((resolve, reject) => {
+                const frame = document.createElement('iframe');
+                frame.style.cssText = 'position:absolute;left:-10000px;top:0;width:390px;height:844px;border:0';
+                frame.srcdoc = `<!doctype html><html><head>
+                    <link rel="stylesheet" href="../styling/hero.css">
+                    <script>window.__warnings = []; console.warn = (...a) => window.__warnings.push(a.map(String).join(' '));
+                        window.fetch = ${fetchStub};<\/script></head><body>
+                    <section class="amsa-hero" id="amsa-hero"><div class="amsa-stage">
+                        <div class="amsa-vbox"><video class="amsa-vid" id="amsa-flow" src="../images/hero/hero-flow.mp4" muted playsinline preload="auto"></video>
+                        <video class="amsa-vid" id="amsa-gem" src="../images/hero/hero-gemini.mp4" muted playsinline preload="auto"></video></div>
+                        <h1 class="amsa-hl" id="amsa-hl-a">FROM FEAR AND STRUGGLE</h1>
+                        <p class="amsa-hl" id="amsa-hl-b" aria-hidden="true">INTO CONFIDENCE AND SUCCESS</p>
+                        <div id="amsa-stats"></div><div id="amsa-hint"></div><div id="amsa-progress"></div>
+                    </div></section><div style="height:200vh"></div>
+                    <script src="../scripts/hero.js"><\/script></body></html>`;
+                frame.onload = () => setTimeout(() => resolve(frame), 1500);
+                frame.onerror = reject;
+                document.body.appendChild(frame);
+            });
+        }
+        await test(
+            'Bug 28 — if the full video download fails (offline, or a 404), the hero keeps streaming the video and still animates',
+            'live execution (hero.js in a sandbox iframe with a failing fetch)',
+            async () => {
+                for (const [label, stub] of [
+                    ['fetch rejects', '() => Promise.reject(new Error("offline"))'],
+                    ['404', '() => Promise.resolve(new Response("", { status: 404 }))'],
+                ]) {
+                    const frame = await heroSandbox(stub);
+                    try {
+                        const win = frame.contentWindow, doc = frame.contentDocument;
+                        for (const id of ['amsa-flow', 'amsa-gem']) {
+                            const v = doc.getElementById(id);
+                            assert(/\/images\/hero\/hero-(flow|gemini)\.mp4$/.test(v.getAttribute('src')),
+                                `${label}: ${id} lost its video (src ${v.getAttribute('src')})`);
+                        }
+                        assert(win.__warnings.some(w => w.startsWith('[hero]')), `${label}: the failed download was not logged`);
+                        const hero = doc.getElementById('amsa-hero');
+                        win.scrollTo(0, hero.offsetHeight - win.innerHeight);
+                        win.dispatchEvent(new win.Event('scroll'));
+                        await nextFrames(win, 3);
+                        assert(doc.getElementById('amsa-hl-b').getAttribute('aria-hidden') === 'false',
+                            `${label}: the hero stopped responding to scrolling`);
+                    } finally { frame.remove(); }
+                }
             }
         );
 
