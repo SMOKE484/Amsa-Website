@@ -104,17 +104,21 @@
 @media (max-width: 760px) {
   .amsa-desk { display: none !important; }
 
-  /* Text on top, video in a box below it */
-  .amsa-stage { display: flex; flex-direction: column; }
-  .amsa-copy { order: 1; position: static; width: auto; padding: 80px 20px 0; }
+  /* One scene, as on laptop: the video is the background of the whole screen,
+     cropped tightly around the chevrons and sitting at the bottom. Its top edge
+     fades into the page colour, so there is no line between text and video. */
+  .amsa-copy { position: relative; top: auto; left: auto; width: auto; padding: 88px 20px 0; }
   .amsa-hl { font-size: 30px; }
   .amsa-hbox { height: 112px; }
 
-  /* Crop the 16:9 video tightly around the chevrons */
-  .amsa-vbox { order: 2; position: relative; inset: auto; width: 100%; aspect-ratio: 4 / 3; overflow: hidden; margin-top: auto; }
-  .amsa-vid { inset: auto; left: -60%; top: -13.3%; width: 160%; height: auto; object-fit: fill; }
+  .amsa-vid {
+    inset: auto; left: -60vw; bottom: -5vw;
+    width: 160vw; height: 90vw; object-fit: fill;
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 35%);
+    mask-image: linear-gradient(to bottom, transparent 0, #000 35%);
+  }
 
-  /* Stats and the scroll hint sit in the space above the video, not on top of the logo */
-  .amsa-stats { order: 1; position: static; padding: 24px 20px 0; gap: 28px; }
-  .amsa-hint { bottom: calc(75vw + 16px); }
+  /* Stats under the buttons; the scroll hint just above the chevrons */
+  .amsa-stats { position: relative; left: auto; bottom: auto; padding: 24px 20px 0; gap: 28px; }
+  .amsa-hint { bottom: calc(80vw + 8px); }
 }
