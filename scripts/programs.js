@@ -1,117 +1,75 @@
-// Programs Page Functionality
-document.addEventListener("DOMContentLoaded", function () {
-  // Filter programs by grade
-  const filterBtns = document.querySelectorAll(".filter-btn");
-  const gradeSections = document.querySelectorAll(".grade-programs");
+/* =========================================================
+   AMSA Programs page
+   1. Stats count up when the page loads
+   2. The drawing animation loops every 18 seconds (and Replay restarts it)
+   3. Grade filter for the programme cards
+   The header, its phone menu and the footer come from scripts/components.js.
+   ========================================================= */
+(function () {
+  var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  filterBtns.forEach((btn) => {
-    btn.addEventListener("click", function () {
-      // Remove active class from all buttons
-      filterBtns.forEach((b) => b.classList.remove("active"));
-
-      // Add active class to clicked button
-      this.classList.add("active");
-
-      const grade = this.getAttribute("data-grade");
-
-      // Show/hide grade sections
-      gradeSections.forEach((section) => {
-        if (grade === "all" || section.getAttribute("data-grade") === grade) {
-          section.style.display = "block";
-        } else {
-          section.style.display = "none";
-        }
+  /* ---------- 1. Count-up stats ---------- */
+  var counters = document.querySelectorAll('[data-count]');
+  if (!reduceMotion && counters.length) {
+    var start = null;
+    var DURATION = 1600;
+    function tick(now) {
+      if (start === null) start = now;
+      var t = Math.min(1, (now - start) / DURATION);
+      var eased = 1 - Math.pow(1 - t, 3);          // fast at first, slowing down at the end
+      counters.forEach(function (el) {
+        el.textContent = Math.round(Number(el.getAttribute('data-count')) * eased);
       });
-    });
-  });
+      if (t < 1) requestAnimationFrame(tick);
+    }
+    requestAnimationFrame(tick);
+  }
 
-  // Animate stats counting
-  const statNumbers = document.querySelectorAll(".stat-number");
+  /* ---------- 2. Drawing animation loop ----------
+     The CSS animations run while the "go" class is on #pg-draw.
+     Taking the class off and putting it back restarts every animation. */
+  var draw = document.getElementById('pg-draw');
+  var replay = document.getElementById('pg-replay');
+  var timers = [];
+  var CYCLE = 18000;     // one full run, in milliseconds
+  var FADE_AT = 17000;   // when the finished logo starts fading out
 
-  function animateStats() {
-    statNumbers.forEach((stat) => {
-      const target = parseInt(stat.getAttribute("data-target"));
-      const duration = 2000;
-      const increment = target / (duration / 16);
+  function clearTimers() { timers.forEach(clearTimeout); timers = []; }
 
-      let current = 0;
+  function startCycle() {
+    clearTimers();
+    draw.classList.remove('go');
+    void draw.getBoundingClientRect();              // makes the browser notice the class was removed
+    draw.classList.add('go');
+    draw.classList.remove('fade');
+    timers.push(setTimeout(function () { draw.classList.add('fade'); }, FADE_AT));
+    timers.push(setTimeout(startCycle, CYCLE));
+  }
 
-      const timer = setInterval(() => {
-        current += increment;
-        if (current >= target) {
-          clearInterval(timer);
-          current = target;
-        }
-        stat.textContent = Math.round(current);
-      }, 16);
+  if (draw && !reduceMotion) {
+    startCycle();
+    replay && replay.addEventListener('click', startCycle);
+
+    // Pause the loop while the tab is hidden, and start fresh when the visitor comes back.
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) clearTimers(); else startCycle();
     });
   }
 
-  // Intersection Observer for stats
-  const statsObserver = new IntersectionObserver(
-    (entries) => {
-      entries.forEach((entry) => {
-        if (entry.isIntersecting) {
-          animateStats();
-          statsObserver.unobserve(entry.target);
-        }
+  /* ---------- 3. Grade filter ---------- */
+  var tabs = document.querySelectorAll('.pg-tab');
+  var groups = document.querySelectorAll('.pg-group');
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () {
+      var filter = tab.getAttribute('data-filter');
+      tabs.forEach(function (t) {
+        var on = t === tab;
+        t.classList.toggle('pg-on', on);
+        t.setAttribute('aria-selected', on ? 'true' : 'false');
       });
-    },
-    { threshold: 0.5 }
-  );
-
-  const heroStats = document.querySelector(".hero-stats");
-  if (heroStats) {
-    statsObserver.observe(heroStats);
-  }
-
-  // Animation for program cards
-  const programCards = document.querySelectorAll(".program-card");
-
-  const programObserver = new IntersectionObserver(
-    (entries) => {
-      entries.forEach((entry, index) => {
-        if (entry.isIntersecting) {
-          setTimeout(() => {
-            entry.target.style.opacity = 1;
-            entry.target.style.transform = "translateY(0)";
-          }, index * 100);
-          programObserver.unobserve(entry.target);
-        }
+      groups.forEach(function (g) {
+        g.hidden = !(filter === 'all' || g.getAttribute('data-group') === filter);
       });
-    },
-    { threshold: 0.1 }
-  );
-
-  programCards.forEach((card) => {
-    card.style.opacity = 0;
-    card.style.transform = "translateY(50px)";
-    card.style.transition = "all 0.8s ease";
-    programObserver.observe(card);
+    });
   });
-
-  // Animation for benefit cards
-  const benefitCards = document.querySelectorAll(".benefit-card");
-
-  const benefitObserver = new IntersectionObserver(
-    (entries) => {
-      entries.forEach((entry, index) => {
-        if (entry.isIntersecting) {
-          setTimeout(() => {
-            entry.target.style.opacity = 1;
-            entry.target.style.transform = "translateY(0)";
-          }, index * 150);
-          benefitObserver.unobserve(entry.target);
-        }
-      });
-    },
-    { threshold: 0.2 }
-  );
-
-  benefitCards.forEach((card) => {
-    card.style.opacity = 0;
-    card.style.transform = "translateY(30px)";
-    card.style.transition = "all 0.8s ease";
-    benefitObserver.observe(card);
-  });
-});
+})();

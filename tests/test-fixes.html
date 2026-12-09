@@ -3372,6 +3372,148 @@
             }
         );
 
+        // ─── Programs page (pages/programs.html, scripts/programs.js) ───
+        const visibleTab = (root, name) => [...root.querySelectorAll('[role="tab"]')].find(b => shownIn(b) && accName(b) === name.toLowerCase());
+        const visibleCards = (doc) => [...doc.querySelectorAll('article')].filter(shownIn);
+        const cardTitle = (card) => card.querySelector('h4').textContent.trim();
+        const cardGrade = (card) => accName(card.querySelector('.pg-grade'));
+        const JUNIOR = ['Natural Sciences', 'Mathematics', 'Social Sciences'];
+        const SENIOR = ['Mathematics', 'Physical Sciences', 'Business Studies', 'English', 'Agricultural Sciences',
+            'Geography', 'Life Sciences', 'Mathematical Literacy', 'Accounting'];
+
+        await test(
+            'Programs page — shows the new design: headline, stats, all 12 programmes, and no old layout',
+            'live execution (pages/programs.html in an iframe)',
+            async () => {
+                const frame = await loadPage('../pages/programs.html');
+                try {
+                    const doc = frame.contentDocument;
+                    const h1 = doc.querySelector('h1');
+                    assert(h1 && /OUR ACADEMIC\s+PROGRAMS/.test(h1.textContent) && shownIn(h1), 'The "OUR ACADEMIC PROGRAMS" headline is not shown');
+                    assert(!doc.querySelector('.programs-hero, .program-card'), 'The old programs layout is still on the page');
+                    const titles = visibleCards(doc).map(cardTitle);
+                    assert(JSON.stringify(titles) === JSON.stringify([...JUNIOR, ...SENIOR]), `Programme cards shown: ${titles.join(', ')}`);
+                    assert(visibleTab(doc, 'All Programs')?.getAttribute('aria-selected') === 'true', '"All programs" is not selected at the start');
+                    const draw = doc.querySelector('svg[role="img"]');
+                    assert(draw && shownIn(draw) && draw.getAttribute('aria-label'), 'The drawing animation is missing or has no description');
+                    for (const img of doc.querySelectorAll('main img')) {
+                        assert((await fetch(img.src)).ok, `Image ${img.getAttribute('src')} is missing`);
+                    }
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'Programs page — the stats count up and finish on 98%, 12+ and 300+',
+            'live execution',
+            async () => {
+                const frame = await loadPage('../pages/programs.html');
+                try {
+                    await new Promise(r => setTimeout(r, 1900));   // the count-up takes 1.6s
+                    const stats = [...frame.contentDocument.querySelectorAll('main strong')].filter(shownIn).map(s => s.textContent.trim());
+                    for (const want of ['98%', '12+', '300+']) {
+                        assert(stats.includes(want), `Stat ${want} not shown (stats: ${stats.join(', ')})`);
+                    }
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'Programs page — the grade filter shows only the chosen grade, marks the chosen tab, and survives a double click',
+            'live execution',
+            async () => {
+                const frame = await loadPage('../pages/programs.html');
+                try {
+                    const win = frame.contentWindow, doc = frame.contentDocument;
+                    const pick = async (name, clicks = 1) => {
+                        const tab = visibleTab(doc, name);
+                        assert(tab, `No visible "${name}" filter`);
+                        for (let i = 0; i < clicks; i++) tab.click();
+                        await nextFrames(win);
+                        const selected = [...doc.querySelectorAll('[role="tab"]')].filter(t => t.getAttribute('aria-selected') === 'true');
+                        assert(selected.length === 1 && selected[0] === tab, `After choosing "${name}" the selected filter is ${selected.map(accName).join(', ')}`);
+                        return visibleCards(doc);
+                    };
+                    let cards = await pick('Grade 8–9');
+                    assert(JSON.stringify(cards.map(cardTitle)) === JSON.stringify(JUNIOR), `Grade 8–9 shows: ${cards.map(cardTitle).join(', ')}`);
+                    assert(cards.every(c => cardGrade(c) === 'grade 8–9'), 'A Grade 8–9 card is labelled with another grade');
+                    cards = await pick('Grade 10–12', 2);
+                    assert(JSON.stringify(cards.map(cardTitle)) === JSON.stringify(SENIOR), `Grade 10–12 shows: ${cards.map(cardTitle).join(', ')}`);
+                    assert(cards.every(c => cardGrade(c) === 'grade 10–12'), 'A Grade 10–12 card is labelled with another grade');
+                    cards = await pick('All Programs');
+                    assert(cards.length === 12, `All programs shows ${cards.length} cards`);
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'Programs page — the page links go to real pages, and "View all programs" scrolls down to the programmes',
+            'live execution',
+            async () => {
+                const frame = await loadPage('../pages/programs.html');
+                try {
+                    const win = frame.contentWindow, doc = frame.contentDocument;
+                    const main = doc.querySelector('main');
+                    const expect = { 'Home': '/index.html', 'Enroll Now': '/pages/applications.html', 'Ask a question': '/pages/contact.html' };
+                    for (const [name, target] of Object.entries(expect)) {
+                        const found = visibleLinks(main, name);
+                        assert(found.length >= 1 && found.every(a => pathOf(a) === target), `"${name}" links: ${found.map(pathOf).join(', ') || 'none'}`);
+                    }
+                    for (const a of main.querySelectorAll('a[href]')) {
+                        if (a.getAttribute('href').startsWith('#')) continue;
+                        assert((await fetch(a.href, { method: 'HEAD' })).ok, `Link ${a.getAttribute('href')} goes to a missing page`);
+                    }
+                    const viewAll = visibleLinks(main, 'View all programs ↓')[0];
+                    assert(viewAll, 'No "View all programs" link');
+                    viewAll.click();
+                    await new Promise(r => setTimeout(r, 1200));   // smooth scroll
+                    const section = doc.getElementById(viewAll.getAttribute('href').slice(1));
+                    const top = section.getBoundingClientRect().top;
+                    const headerH = doc.querySelector('nav.navbar').offsetHeight;
+                    assert(top >= 0 && top <= headerH + 40, `After "View all programs" the programmes start ${Math.round(top)}px from the top`);
+                    const heading = [...section.querySelectorAll('h2')].find(h => /EXPLORE OUR PROGRAMS/.test(h.textContent));
+                    assert(heading && heading.getBoundingClientRect().top >= headerH, 'The programmes heading is hidden under the header');
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'Programs page — the top of the page is not hidden under the fixed header (laptop and phone)',
+            'live execution',
+            async () => {
+                for (const [w, h] of [[1280, 800], [390, 844]]) {
+                    const frame = await loadPage('../pages/programs.html', w, h);
+                    try {
+                        const doc = frame.contentDocument;
+                        const headerBottom = doc.querySelector('nav.navbar').getBoundingClientRect().bottom;
+                        const crumb = doc.querySelector('nav[aria-label="Breadcrumb"]');
+                        assert(crumb && crumb.getBoundingClientRect().top >= headerBottom, `${w}px: the breadcrumb is under the header`);
+                        assert(doc.documentElement.scrollWidth <= w, `${w}px: the page scrolls sideways (${doc.documentElement.scrollWidth}px wide)`);
+                    } finally { frame.remove(); }
+                }
+            }
+        );
+
+        await test(
+            'Programs page — Replay starts the drawing again from the beginning',
+            'live execution',
+            async () => {
+                const frame = await loadPage('../pages/programs.html');
+                try {
+                    const doc = frame.contentDocument;
+                    await new Promise(r => setTimeout(r, 1500));
+                    const replay = visibleButton(doc.querySelector('main'), 'Replay the animation');
+                    assert(replay, 'No visible Replay button');
+                    const svg = doc.querySelector('svg[role="img"]');
+                    const progress = () => Math.max(...svg.getAnimations({ subtree: true }).map(a => a.currentTime || 0));
+                    assert(progress() > 1000, `The drawing is not running (${Math.round(progress())}ms in)`);
+                    replay.click();
+                    await nextFrames(frame.contentWindow);
+                    assert(progress() < 300, `After Replay the drawing is ${Math.round(progress())}ms in, not back at the start`);
+                } finally { frame.remove(); }
+            }
+        );
+
         // BUG-27 — scripts/script.js read #hamburger before components.js had
         // rendered the navbar, so hamburger.addEventListener threw and nothing
         // after it ever ran (home slideshow, smooth scroll, card fade-in).
