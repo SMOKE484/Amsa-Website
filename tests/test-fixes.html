@@ -2969,6 +2969,157 @@
             }
         );
 
+        // ─── ADMIN ARCHIVE: earlier years' applications move to an Archive page (view-only); nothing is deleted ───
+        const archiveFixture = (html) => {
+            const root = document.createElement('div');
+            root.innerHTML = html;
+            document.body.appendChild(root);
+            return root;
+        };
+        const visibleButtons = (root) => Array.from(root.querySelectorAll('button')).filter(b => b.checkVisibility()).map(b => b.textContent.trim());
+
+        await test(
+            'Archive — which applications are archived: anything not for the current enrolment year',
+            'live execution',
+            async () => {
+                const { isArchivedApplication } = await import('../applicationScripts/adminArchive.js');
+                const cases = [
+                    [{ enrolmentYear: 2027 }, false, '2027 application'],
+                    [{ enrolmentYear: 2026 }, true, '2026 application'],
+                    [{ submittedAt: new Date('2026-03-01T08:00:00Z') }, true, 'legacy (no year), submitted 2026'],
+                    [{}, true, 'legacy with no year and no date'],
+                    [{ enrolmentYear: 2027, previousEnrolmentYear: 2026, reEnrolledAt: '2026-12-09T08:00:00Z' }, false, 're-enrolled learner (now 2027)'],
+                    [{ enrolmentYear: '2027', submittedAt: new Date('2026-12-01T08:00:00Z') }, true, 'year stored as text (follows previousYearOf)'],
+                    [{ submittedAt: new Date('2026-12-31T22:30:00Z') }, false, 'no year, submitted 1 Jan 2027 SAST'],
+                ];
+                for (const [app, expected, label] of cases) {
+                    assert(isArchivedApplication(app, 2027) === expected, `${label}: expected archived=${expected}`);
+                }
+                assert(isArchivedApplication(null) === false && isArchivedApplication(undefined) === false, 'A missing record is not archived');
+            }
+        );
+
+        await test(
+            'Archive — splitByYear keeps every record (nothing lost) and keeps the newest-first order',
+            'live execution',
+            async () => {
+                const { splitByYear } = await import('../applicationScripts/adminArchive.js');
+                const apps = [{ id: 'a', enrolmentYear: 2027 }, { id: 'b', enrolmentYear: 2026 }, { id: 'c', enrolmentYear: 2027 }, { id: 'd' }];
+                const { current, archived } = splitByYear(apps, 2027);
+                assert(current.map(a => a.id).join() === 'a,c', `current: ${current.map(a => a.id)}`);
+                assert(archived.map(a => a.id).join() === 'b,d', `archived: ${archived.map(a => a.id)}`);
+                const empty = splitByYear([], 2027);
+                assert(empty.current.length === 0 && empty.archived.length === 0, 'Empty list');
+                const nothing = splitByYear(undefined, 2027);
+                assert(nothing.current.length === 0 && nothing.archived.length === 0, 'Missing list');
+            }
+        );
+
+        await test(
+            'Archive — the Archive table lists old applications with their year, searches, and View opens one',
+            'live execution',
+            async () => {
+                const { renderArchiveTable } = await import('../applicationScripts/adminArchive.js');
+                const root = archiveFixture('<table><tbody id="t"></tbody></table><p id="c"></p>');
+                try {
+                    const tbody = root.querySelector('#t'), count = root.querySelector('#c');
+                    const apps = [
+                        { id: 'u1', firstName: 'Thandi', lastName: 'Mokoena', grade: '11', school: 'Mbilwi', enrolmentYear: 2026, status: 'approved', paymentStatus: 'fully_paid' },
+                        { id: 'u2', firstName: 'Sipho', lastName: 'Nkosi', grade: '12', school: 'Thohoyandou High', submittedAt: new Date('2025-06-01T08:00:00Z'), status: 'rejected', paymentStatus: 'application_paid' },
+                    ];
+                    const opened = [];
+                    renderArchiveTable(tbody, count, apps, { search: '', onView: id => opened.push(id) });
+                    assert(tbody.textContent.includes('Thandi Mokoena') && tbody.textContent.includes('2026'), 'Row 1 name/year');
+                    assert(tbody.textContent.includes('Sipho Nkosi') && tbody.textContent.includes('2025'), 'Row 2 year from submittedAt');
+                    assert(/2 archived applications/.test(count.textContent), `Count: "${count.textContent}"`);
+                    const views = Array.from(tbody.querySelectorAll('button')).filter(b => /View/.test(b.textContent));
+                    assert(views.length === 2, `View buttons: ${views.length}`);
+                    views[1].click();
+                    assert(opened.join() === 'u2', `Opened: ${opened}`);
+
+                    renderArchiveTable(tbody, count, apps, { search: 'mbilwi', onView: () => {} });
+                    assert(tbody.textContent.includes('Thandi') && !tbody.textContent.includes('Sipho'), 'Search by school');
+                    renderArchiveTable(tbody, count, apps, { search: '2025', onView: () => {} });
+                    assert(!tbody.textContent.includes('Thandi') && tbody.textContent.includes('Sipho'), 'Search by year');
+                    assert(/1 of 2 archived applications/.test(count.textContent), `Filtered count: "${count.textContent}"`);
+
+                    renderArchiveTable(tbody, count, apps, { search: 'zzz', onView: () => {} });
+                    assert(/No archived applications match "zzz"/.test(tbody.textContent) && /clear the search/i.test(tbody.textContent), `Empty search: "${tbody.textContent}"`);
+
+                    renderArchiveTable(tbody, count, [], { search: '', onView: () => {} });
+                    assert(/No archived applications/.test(tbody.textContent), `Empty archive: "${tbody.textContent}"`);
+                    assert(!/archived applications match/.test(tbody.textContent), 'Empty archive is not a search miss');
+                } finally { root.remove(); }
+            }
+        );
+
+        await test(
+            'Archive — an archived application opens view-only: no Edit, Save Status, Deregister or Mark as Paid, with a notice; a current one gets them back',
+            'live execution',
+            async () => {
+                const { applyDetailViewOnly } = await import('../applicationScripts/adminArchive.js');
+                const root = archiveFixture(`
+                    <p id="detailArchivedNotice" hidden></p>
+                    <button id="editApplicationBtn">Edit Details</button>
+                    <button id="downloadApplicationBtn">Download PDF</button>
+                    <select id="statusChangeSelect" aria-label="Status"><option>approved</option></select>
+                    <button id="saveStatusBtn">Save Status</button>
+                    <button id="deregisterBtn">Deregister</button>
+                    <div><button class="mark-as-paid-btn" data-month="March 2026">Mark as Paid</button>
+                         <button class="view-payment-btn">View Details</button></div>`);
+                try {
+                    assert(applyDetailViewOnly(root, { enrolmentYear: 2026 }) === true, 'Returns true for an archived record');
+                    const shown = visibleButtons(root);
+                    assert(shown.join('|') === 'Download PDF|View Details', `Archived buttons: ${shown}`);
+                    assert(!root.querySelector('#statusChangeSelect').checkVisibility(), 'Status select still visible');
+                    const notice = root.querySelector('#detailArchivedNotice');
+                    assert(notice.checkVisibility() && /2026/.test(notice.textContent) && /view-only/i.test(notice.textContent), `Notice: "${notice.textContent}"`);
+
+                    root.querySelector('#deregisterBtn').hidden = true; // renderApplicationDetails decides Deregister for current records
+                    assert(applyDetailViewOnly(root, { enrolmentYear: 2027 }) === false, 'Returns false for a current record');
+                    assert(visibleButtons(root).join('|') === 'Edit Details|Download PDF|Save Status|Mark as Paid|View Details', `Current buttons: ${visibleButtons(root)}`);
+                    assert(root.querySelector('#statusChangeSelect').checkVisibility(), 'Status select hidden on a current record');
+                    assert(!notice.checkVisibility(), 'Notice still shown on a current record');
+                    assert(applyDetailViewOnly(null, { enrolmentYear: 2026 }) === true, 'A missing root does not throw');
+                } finally { root.remove(); }
+            }
+        );
+
+        await test(
+            'Archive — the Applications list says why it is empty and points to the Archive',
+            'live execution',
+            async () => {
+                const { currentEmptyMessage } = await import('../applicationScripts/adminArchive.js');
+                const msg = currentEmptyMessage(12, 2027);
+                assert(/No 2027 applications yet/.test(msg) && /12 .*Archive/.test(msg), `With archive: "${msg}"`);
+                const none = currentEmptyMessage(0, 2027);
+                assert(/No 2027 applications yet/.test(none) && !/Archive/.test(none), `Without archive: "${none}"`);
+            }
+        );
+
+        await test(
+            'Archive — admin wiring: Archive page in the sidebar, current-year split, view-only guards on every write',
+            'source verification (scripts/admin.js is a closure)',
+            async () => {
+                const page = await fetch('../pages/admin.html').then(r => r.text());
+                const doc = new DOMParser().parseFromString(page, 'text/html');
+                assert(/adminArchive\.js/.test(page) && /window\.amsaArchive/.test(page), 'admin.html does not expose adminArchive.js');
+                const item = doc.querySelector('.sidebar-menu [data-section="archive"]');
+                assert(item && /Archive/.test(item.textContent), 'No Archive item in the sidebar');
+                assert(doc.getElementById('archiveSection') && doc.getElementById('archiveTableBody') && doc.getElementById('archiveSearchInput')
+                    && doc.getElementById('detailArchivedNotice'), 'Archive section / table / search / notice missing');
+                const searchLabel = doc.querySelector('label[for="archiveSearchInput"]');
+                assert(searchLabel, 'Archive search has no label');
+                const src = await fetch('../scripts/admin.js').then(r => r.text());
+                assert((src.match(/applyYearSplit\(\)/g) || []).length >= 4, 'Not every load path splits by year');
+                assert(/archive\.splitByYear\(/.test(src) && /archive\.applyDetailViewOnly\(/.test(src), 'admin.js does not use the archive module');
+                for (const fn of ['markPaymentAsPaid', 'openEditModal', 'saveEditedApplication', 'applyStatusChange']) {
+                    const body = src.slice(src.indexOf(`function ${fn}(`), src.indexOf(`function ${fn}(`) + 400);
+                    assert(/refuseIfArchived\(\)/.test(body), `${fn} has no view-only guard`);
+                }
+            }
+        );
+
         // ─── Render results ──────────────────────────────────────────────────────
         render();
     </script>

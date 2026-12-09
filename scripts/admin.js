@@ -24,6 +24,8 @@ document.addEventListener('DOMContentLoaded', () => {
     const overdue = window.amsaOverdue;
     // First line of the Status History (applicationScripts/statusHistory.js).
     const statusHistoryRules = window.amsaStatusHistory;
+    // Earlier years' applications: Archive page, view-only (adminArchive.js).
+    const archive = window.amsaArchive;
     if (!feeRules) console.error('[admin] feeRules.js did not load; fee amounts will show as R0.00');
 
     // Subject lists for each grade
@@ -100,7 +102,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const editSubjectsContainer = document.getElementById('editSubjectsContainer');
     
     // State
+    // allApplications = every applications/{uid} doc (what the cache holds);
+    // applications = the current enrolment year only (every view except the
+    // Archive); archivedApplications = earlier years. Nothing is deleted.
+    let allApplications = [];
     let applications = [];
+    let archivedApplications = [];
+    let applicationsLoaded = false;
+    let detailOpenedFrom = 'applications';
     let currentApplication = null;
     
     // Pagination
@@ -154,8 +163,19 @@ document.addEventListener('DOMContentLoaded', () => {
     
     backToListBtn.addEventListener('click', () => {
         cleanupDetailListener();
-        showSection('applications');
+        showSection(detailOpenedFrom);
     });
+
+    const archiveTableBody = document.getElementById('archiveTableBody');
+    const archiveCount = document.getElementById('archiveCount');
+    const archiveSearchInput = document.getElementById('archiveSearchInput');
+    let archiveSearchTimeout;
+    if (archiveSearchInput) {
+        archiveSearchInput.addEventListener('input', () => {
+            clearTimeout(archiveSearchTimeout);
+            archiveSearchTimeout = setTimeout(renderArchive, 300);
+        });
+    }
     
     statusFilter.addEventListener('change', filterApplications);
     gradeFilter.addEventListener('change', filterApplications);
@@ -447,7 +467,10 @@ document.addEventListener('DOMContentLoaded', () => {
             cleanupDetailListener();
 
             // Clear heavy data
+            allApplications = [];
             applications = [];
+            archivedApplications = [];
+            applicationsLoaded = false;
             filteredApplications = [];
             trips = [];
             tripSubmissions = [];
@@ -492,6 +515,8 @@ document.addEventListener('DOMContentLoaded', () => {
             renderPayments();
         } else if (sectionId === 'analytics') {
             initializeAnalyticsCharts();
+        } else if (sectionId === 'archive') {
+            renderArchive();
         } else if (sectionId === 'trips') {
             // Was previously missing entirely (unlike applications/payments/analytics
             // above) -- re-render defensively on every visit to this section instead
@@ -590,7 +615,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 window.applicationsListener = onSnapshot(q, (querySnapshot) => {
                     console.log('Real-time update received');
                     
-                    applications = querySnapshot.docs.map(doc => {
+                    allApplications = querySnapshot.docs.map(doc => {
                         const data = doc.data();
                         const app = {
                             id: doc.id,
@@ -609,7 +634,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     
                     // Update cache
                     localStorage.setItem('cachedApplications', JSON.stringify({
-                        data: applications.map(app => ({
+                        data: allApplications.map(app => ({
                             ...app,
                             submittedAt: app.submittedAt.toISOString(),
                             calculatedAmountPaid: app.calculatedAmountPaid,
@@ -618,8 +643,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         timestamp: Date.now()
                     }));
                     
-                    // IMPORTANT: Update filteredApplications to match applications
-                    filteredApplications = [...applications];
+                    // Current year -> applications/filteredApplications, older -> Archive
+                    applyYearSplit();
                     
                     updateStats();
                     renderApplications();
@@ -647,7 +672,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 try {
                     const parsedCache = JSON.parse(cached);
                     if (Date.now() - parsedCache.timestamp < CACHE_TTL) {
-                        applications = parsedCache.data.map(app => ({
+                        allApplications = parsedCache.data.map(app => ({
                             ...app,
                             submittedAt: new Date(app.submittedAt),
                             statusUpdates: app.statusUpdates ? app.statusUpdates.map(update => ({
@@ -658,8 +683,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             payments: app.payments || {}
                         }));
                         
-                        // IMPORTANT: Initialize filteredApplications with ALL applications
-                        filteredApplications = [...applications];
+                        applyYearSplit();
                         
                         updateStats();
                         renderApplications();
@@ -682,7 +706,7 @@ document.addEventListener('DOMContentLoaded', () => {
             
             const querySnapshot = await getDocs(q);
             
-            applications = querySnapshot.docs.map(doc => {
+            allApplications = querySnapshot.docs.map(doc => {
                 const data = doc.data();
                 const app = {
                     id: doc.id,
@@ -704,12 +728,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 return app;
             });
             
-            // IMPORTANT: Initialize filteredApplications with ALL applications
-            filteredApplications = [...applications];
+            applyYearSplit();
             
             // Cache the data
             localStorage.setItem('cachedApplications', JSON.stringify({
-                data: applications.map(app => ({
+                data: allApplications.map(app => ({
                     ...app,
                     submittedAt: app.submittedAt.toISOString(),
                     statusUpdates: app.statusUpdates ? app.statusUpdates.map(update => ({
@@ -743,7 +766,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const parsedCache = JSON.parse(cached);
                 if (Date.now() - parsedCache.timestamp < CACHE_TTL) {
                     console.log('Loading applications from cache');
-                    applications = parsedCache.data.map(app => ({
+                    allApplications = parsedCache.data.map(app => ({
                         ...app,
                         submittedAt: new Date(app.submittedAt),
                         statusUpdates: app.statusUpdates ? app.statusUpdates.map(update => ({
@@ -754,8 +777,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         payments: app.payments || {}
                     }));
                     
-                    // IMPORTANT: Initialize filteredApplications with ALL cached applications
-                    filteredApplications = [...applications];
+                    applyYearSplit();
                     
                     console.log('Loaded from cache. Total apps:', applications.length);
                     
@@ -772,14 +794,42 @@ document.addEventListener('DOMContentLoaded', () => {
         
         // No data available
         console.log('No cached data available');
-        applications = [];
-        filteredApplications = [];
+        allApplications = [];
+        applyYearSplit();
         updateStats();
         renderApplications();
         updatePagination();
         showToast('No application data available', 'error');
     }
     
+    // Splits allApplications into the current year (applications) and the
+    // Archive. Call after every load of allApplications.
+    function applyYearSplit() {
+        const split = archive ? archive.splitByYear(allApplications) : { current: allApplications, archived: [] };
+        applications = split.current;
+        archivedApplications = split.archived;
+        filteredApplications = [...applications];
+        applicationsLoaded = true;
+        renderArchive();
+    }
+
+    function renderArchive() {
+        if (!archive || !archiveTableBody || !applicationsLoaded) return;
+        archive.renderArchiveTable(archiveTableBody, archiveCount, archivedApplications, {
+            search: archiveSearchInput ? archiveSearchInput.value : '',
+            onView: (id) => viewApplication(id, 'archive')
+        });
+    }
+
+    // Archived records are view-only; the buttons are hidden, this is the backstop.
+    function refuseIfArchived() {
+        if (archive && currentApplication && archive.isArchivedApplication(currentApplication)) {
+            showToast('This is an archived application from an earlier year. It is view-only and cannot be changed.', 'warning');
+            return true;
+        }
+        return false;
+    }
+
     function updateStats() {
         const totalApps = applications.length;
         const pendingApps = applications.filter(app => 
@@ -849,7 +899,9 @@ document.addEventListener('DOMContentLoaded', () => {
             const td = document.createElement('td');
             td.colSpan = 8;
             td.className = 'no-data';
-            td.textContent = 'No applications found. Please wait while data loads...';
+            td.textContent = applicationsLoaded
+                ? (archive ? archive.currentEmptyMessage(archivedApplications.length) : 'No applications found.')
+                : 'Loading applications...';
             tr.appendChild(td);
             applicationsTableBody.appendChild(tr);
             return;
@@ -937,7 +989,8 @@ document.addEventListener('DOMContentLoaded', () => {
         });
     }
 
-    function viewApplication(appId) {
+    function viewApplication(appId, from = 'applications') {
+        detailOpenedFrom = from === 'archive' ? 'archive' : 'applications';
         console.log(`Setting up real-time listener for application ID: ${appId}`);
         
         // Clean up any existing listener
@@ -947,7 +1000,7 @@ document.addEventListener('DOMContentLoaded', () => {
         showApplicationDetailLoading(true);
         
         // First load the application data immediately
-        const app = applications.find(app => app.id === appId);
+        const app = allApplications.find(app => app.id === appId);
         if (app) {
             // Use cached data for immediate display
             currentApplication = processApplicationData(app.id, app);
@@ -1172,6 +1225,9 @@ document.addEventListener('DOMContentLoaded', () => {
                  statusHistory.appendChild(statusItem);
              });
          }
+
+        // Earlier years: view-only (no edit, status, deregister or Mark as Paid).
+        if (archive) archive.applyDetailViewOnly(document.getElementById('applicationDetailSection'), currentApplication);
     }
     
     function renderPayments() {
@@ -1672,6 +1728,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     
     async function markPaymentAsPaid(month, amount) {
+        if (refuseIfArchived()) return;
         if (!currentApplication) {
             showToast('No application selected', 'error');
             return;
@@ -1750,7 +1807,7 @@ document.addEventListener('DOMContentLoaded', () => {
             showToast(`${month} payment marked as paid`, 'success');
             
             // Refresh the application view
-            viewApplication(currentApplication.id);
+            viewApplication(currentApplication.id, detailOpenedFrom);
             
         } catch (error) {
             console.error('Error marking payment as paid:', error);
@@ -1836,6 +1893,7 @@ document.addEventListener('DOMContentLoaded', () => {
     
     // Edit Application Functions
     function openEditModal() {
+        if (refuseIfArchived()) return;
         if (!currentApplication) {
             showToast('No application selected', 'error');
             return;
@@ -1888,6 +1946,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     
     async function saveEditedApplication() {
+        if (refuseIfArchived()) return;
         if (!currentApplication) return;
         
         const updatedData = {
@@ -1938,7 +1997,7 @@ document.addEventListener('DOMContentLoaded', () => {
             editApplicationModal.style.display = 'none';
             
             // Refresh the application view
-            viewApplication(currentApplication.id);
+            viewApplication(currentApplication.id, detailOpenedFrom);
             
         } catch (error) {
             console.error('Error updating application:', error);
@@ -1981,6 +2040,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Writes a status change with its statusUpdates entry and refreshes the
     // list and cache. Callers confirm with the admin first.
     async function applyStatusChange(newStatus) {
+        if (refuseIfArchived()) return;
         try {
             showLoading(true);
             const { doc, updateDoc, serverTimestamp, arrayUnion } = window.firebase;
@@ -2031,7 +2091,7 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             
             localStorage.setItem('cachedApplications', JSON.stringify({
-                data: applications.map(app => ({
+                data: allApplications.map(app => ({
                     ...app,
                     submittedAt: app.submittedAt.toISOString(),
                     statusUpdates: app.statusUpdates ? app.statusUpdates.map(update => ({
