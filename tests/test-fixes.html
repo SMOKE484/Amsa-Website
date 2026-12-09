@@ -3120,6 +3120,193 @@
             }
         );
 
+        // ─── Site header (scripts/components.js) and the home-page scroll hero ───
+        // These load the real pages in a same-origin iframe and use them the way a
+        // visitor does: find links and buttons by their accessible name, click,
+        // press keys, scroll. The iframe width picks desktop or phone layout.
+        const PUBLIC_PAGES = ['../index.html', '../pages/about.html', '../pages/programs.html',
+            '../pages/gallery.html', '../pages/contact.html', '../pages/portal.html', '../pages/trip.html'];
+        const nextFrames = (win, n = 2) => new Promise(res => {
+            const step = () => (n-- <= 0 ? res() : win.requestAnimationFrame(step));
+            step();
+        });
+        function loadPage(path, width = 1280, height = 800) {
+            return new Promise((resolve, reject) => {
+                const frame = document.createElement('iframe');
+                frame.style.cssText = `position:absolute;left:-10000px;top:0;width:${width}px;height:${height}px;border:0`;
+                const timer = setTimeout(() => reject(new Error(`${path} did not finish loading`)), 20000);
+                frame.onload = async () => {
+                    clearTimeout(timer);
+                    await nextFrames(frame.contentWindow);
+                    resolve(frame);
+                };
+                frame.src = path;
+                document.body.appendChild(frame);
+            });
+        }
+        const accName = (el) => (el.getAttribute('aria-label') || el.textContent || '').replace(/\s+/g, ' ').trim().toLowerCase();
+        const shownIn = (el) => Boolean(el) && el.isConnected && el.checkVisibility({ opacityProperty: true });
+        const visibleLinks = (root, name) => [...root.querySelectorAll('a[href]')].filter(a => shownIn(a) && accName(a) === name.toLowerCase());
+        const visibleButton = (root, name) => [...root.querySelectorAll('button')].find(b => shownIn(b) && accName(b) === name.toLowerCase());
+        const pathOf = (a) => new URL(a.href).pathname;
+        const HEADER_LINKS = {
+            'Programs': '/pages/programs.html', 'About': '/pages/about.html', 'Gallery': '/pages/gallery.html',
+            'Contact': '/pages/contact.html', 'Portal': '/pages/portal.html', 'Enroll Now': '/pages/applications.html',
+        };
+
+        await test(
+            'Site header — every public page shows the new header once, and every link goes to a real page',
+            'live execution (each page loaded in an iframe at laptop width)',
+            async () => {
+                for (const path of PUBLIC_PAGES) {
+                    const frame = await loadPage(path);
+                    try {
+                        const doc = frame.contentDocument;
+                        const navs = doc.querySelectorAll('nav[aria-label="Main"]');
+                        assert(navs.length === 1, `${path}: ${navs.length} main navigations (expected exactly 1)`);
+                        const header = navs[0].closest('nav.navbar') || navs[0];
+                        const home = visibleLinks(header, 'Alusani Academy home');
+                        assert(home.length === 1 && pathOf(home[0]) === '/index.html', `${path}: logo link does not go home`);
+                        for (const [name, target] of Object.entries(HEADER_LINKS)) {
+                            const found = visibleLinks(header, name);
+                            assert(found.length === 1, `${path}: ${found.length} visible "${name}" links in the header`);
+                            assert(pathOf(found[0]) === target, `${path}: "${name}" goes to ${pathOf(found[0])}, expected ${target}`);
+                        }
+                        const res = await fetch(new URL(header.querySelector('img').src));
+                        assert(res.ok, `${path}: the header logo image is missing`);
+                    } finally { frame.remove(); }
+                }
+                for (const target of Object.values(HEADER_LINKS)) {
+                    assert((await fetch('..' + target)).ok, `${target} does not exist`);
+                }
+            }
+        );
+
+        await test(
+            'Site header — the link for the page you are on is marked as the current page',
+            'live execution',
+            async () => {
+                const frame = await loadPage('../pages/about.html');
+                try {
+                    const header = frame.contentDocument.querySelector('nav.navbar');
+                    const current = [...header.querySelectorAll('a[aria-current="page"]')].filter(shownIn);
+                    assert(current.length === 1 && accName(current[0]) === 'about',
+                        `Current-page links: ${current.map(accName).join(', ') || 'none'}`);
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'Site header — on a phone the menu button opens and closes the full-screen menu (button, Escape, a link, widening the screen)',
+            'live execution (iframe at 390px wide)',
+            async () => {
+                const frame = await loadPage('../pages/about.html', 390, 800);
+                try {
+                    const win = frame.contentWindow, doc = frame.contentDocument;
+                    const header = doc.querySelector('nav.navbar');
+                    const menu = doc.querySelector('nav[aria-label="Main menu"]');
+                    assert(menu, 'There is no phone menu');
+                    assert(visibleLinks(header, 'Programs').length === 0,
+                        'No Programs link should show on a phone until the menu is opened');
+                    let button = visibleButton(header, 'Open menu');
+                    assert(button, 'No visible "Open menu" button on a phone');
+                    assert(button.getAttribute('aria-expanded') === 'false', 'The menu button starts expanded');
+                    assert(!shownIn(menu), 'The phone menu is open before it is asked for');
+
+                    button.click();
+                    await nextFrames(win);
+                    assert(shownIn(menu), 'Clicking "Open menu" did not show the menu');
+                    for (const [name, target] of Object.entries(HEADER_LINKS)) {
+                        const found = visibleLinks(menu, name);
+                        assert(found.length === 1 && pathOf(found[0]) === target, `Phone menu: "${name}" missing or wrong`);
+                    }
+                    assert(button.getAttribute('aria-expanded') === 'true', 'aria-expanded not true when open');
+                    assert(visibleButton(header, 'Close menu') === button, 'The button is not named "Close menu" when open');
+
+                    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+                    await nextFrames(win);
+                    assert(!shownIn(menu), 'Escape did not close the menu');
+                    assert(doc.activeElement === button, 'Focus did not go back to the menu button after Escape');
+
+                    button.click();
+                    await nextFrames(win);
+                    const link = visibleLinks(menu, 'Contact')[0];
+                    link.addEventListener('click', e => e.preventDefault());   // stay on this page
+                    link.click();
+                    await nextFrames(win);
+                    assert(!shownIn(menu), 'Choosing a link did not close the menu');
+
+                    button.click();
+                    await nextFrames(win);
+                    frame.style.width = '1280px';
+                    await new Promise(r => setTimeout(r, 100));
+                    await nextFrames(win);
+                    assert(!shownIn(menu), 'Widening past phone size left the full-screen menu open');
+                    assert(visibleLinks(header, 'Programs').length === 1, 'The laptop links did not come back');
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'Home hero — scrolling through it swaps the headline (for screen readers too) and ends on the stats',
+            'live execution (index.html in an iframe)',
+            async () => {
+                const frame = await loadPage('../index.html');
+                try {
+                    const win = frame.contentWindow, doc = frame.contentDocument;
+                    const hero = doc.getElementById('amsa-hero');
+                    assert(hero, 'index.html has no scroll hero');
+                    assert(!doc.querySelector('.home-hero'), 'The old photo slider is still on the page');
+                    const first = [...hero.querySelectorAll('.amsa-hl')].find(h => /FROM FEAR AND STRUGGLE/.test(h.textContent));
+                    const second = [...hero.querySelectorAll('.amsa-hl')].find(h => /INTO CONFIDENCE AND SUCCESS/.test(h.textContent));
+                    const stats = [...hero.querySelectorAll('strong')].find(s => s.textContent === '97%');
+                    assert(first && second && stats, 'Hero headline or stats missing');
+                    assert(shownIn(first) && first.getAttribute('aria-hidden') !== 'true', 'First headline not shown at the top');
+                    assert(!shownIn(second) && second.getAttribute('aria-hidden') === 'true', 'Second headline shown too early');
+                    assert(!shownIn(stats), 'Stats shown before the end of the hero');
+
+                    win.scrollTo(0, hero.offsetTop + hero.offsetHeight - win.innerHeight);
+                    win.dispatchEvent(new win.Event('scroll'));
+                    await nextFrames(win, 3);
+                    await new Promise(r => setTimeout(r, 400));   // the stats fade over 0.3s
+                    assert(shownIn(second) && second.getAttribute('aria-hidden') === 'false', 'Second headline not shown at the end');
+                    assert(!shownIn(first) && first.getAttribute('aria-hidden') === 'true', 'First headline still shown at the end');
+                    assert(shownIn(stats), 'Stats not shown at the end of the hero');
+
+                    for (const [name, target] of [['Explore Programs', '/pages/programs.html'], ['Student Portal →', '/pages/portal.html']]) {
+                        win.scrollTo(0, 0);
+                        win.dispatchEvent(new win.Event('scroll'));
+                        await nextFrames(win, 3);
+                        const found = visibleLinks(hero, name);
+                        assert(found.length === 1 && pathOf(found[0]) === target, `Hero "${name}" link missing or wrong`);
+                    }
+                    for (const v of hero.querySelectorAll('video')) {
+                        assert((await fetch(v.currentSrc || v.src, { method: 'HEAD' })).ok, `Hero video ${v.src} is missing`);
+                    }
+                } finally { frame.remove(); }
+            }
+        );
+
+        // BUG-27 — scripts/script.js read #hamburger before components.js had
+        // rendered the navbar, so hamburger.addEventListener threw and nothing
+        // after it ever ran (home slideshow, smooth scroll, card fade-in).
+        await test(
+            'Bug 27 — scripts/script.js runs to the end on every page that loads it',
+            'live execution (a top-level const declared after the old crash point is only initialised if the script finished)',
+            async () => {
+                for (const path of ['../index.html', '../pages/about.html', '../pages/programs.html',
+                    '../pages/contact.html', '../pages/portal.html']) {
+                    const frame = await loadPage(path);
+                    try {
+                        let finished;
+                        try { finished = frame.contentWindow.eval('typeof animateOnScroll') === 'function'; }
+                        catch { finished = false; }
+                        assert(finished, `${path}: script.js stopped part-way with an error`);
+                    } finally { frame.remove(); }
+                }
+            }
+        );
+
         // ─── Render results ──────────────────────────────────────────────────────
         render();
     </script>

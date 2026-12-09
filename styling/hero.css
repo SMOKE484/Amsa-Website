@@ -1,0 +1,120 @@
+/* =========================================================
+   AMSA scroll hero (version 4A)
+   Colours: navy #0B1B3F (main), deep teal #006B6B (accent)
+   Everything is prefixed with "amsa-" so it won't clash
+   with the rest of the site's CSS. The header over it is the
+   shared site header (scripts/components.js, styling/index.css).
+   ========================================================= */
+
+.amsa-hero {
+  --amsa-navy: #0B1B3F;
+  --amsa-muted: #33405E;
+  --amsa-teal: #006B6B;
+  --amsa-bg: #E9E8E5;
+  position: relative;
+  height: 480vh;              /* how long the scroll lasts: bigger = slower animation */
+  background: var(--amsa-bg);
+  color: var(--amsa-navy);
+  font-family: Manrope, system-ui, sans-serif;
+}
+.amsa-hero *, .amsa-hero *::before, .amsa-hero *::after { box-sizing: border-box; }
+
+/* The screen that stays pinned while you scroll through the section */
+.amsa-stage {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  height: 100dvh;             /* stops the jump when phone address bars hide/show */
+  overflow: hidden;
+}
+
+/* Videos: full screen on laptop */
+.amsa-vbox { position: absolute; inset: 0; }
+.amsa-vid {
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  object-fit: cover; object-position: 72% 50%;
+}
+
+/* Buttons and links */
+.amsa-btn {
+  display: inline-block; text-decoration: none; border-radius: 999px;
+  font: 700 13px Manrope, sans-serif; letter-spacing: 1.5px;
+  transition: transform .2s, background .2s;
+}
+.amsa-btn:hover { transform: translateY(-2px); }
+.amsa-hero a:focus-visible { outline: 2px solid var(--amsa-teal); outline-offset: 3px; }
+.amsa-btn-solid { background: var(--amsa-navy); color: #fff; padding: 16px 26px; }
+.amsa-btn-solid:hover { background: var(--amsa-teal); color: #fff; }
+.amsa-link { color: var(--amsa-teal); font: 700 13px Manrope, sans-serif; letter-spacing: 1.5px; padding: 16px 8px; text-decoration: none; }
+.amsa-link:hover { color: var(--amsa-navy); }
+.amsa-teal { color: var(--amsa-teal); }
+.amsa-teal-bg { background: var(--amsa-teal) !important; }
+
+/* Headline block */
+.amsa-copy {
+  position: absolute; z-index: 2; top: 140px; left: 40px;
+  width: min(620px, calc(100% - 80px));
+  display: flex; flex-direction: column; gap: 18px;
+}
+.amsa-eyebrow { font: 500 12px Manrope, sans-serif; letter-spacing: 3px; color: var(--amsa-teal); }
+.amsa-hbox { position: relative; height: 190px; }
+.amsa-hl {
+  position: absolute; inset: 0; margin: 0;
+  font: 800 54px/1.02 Unbounded, sans-serif; letter-spacing: -1px;
+  will-change: opacity, transform;
+}
+.amsa-lead { margin: 0; max-width: 430px; font-size: 17px; line-height: 1.6; color: var(--amsa-muted); }
+.amsa-ctas { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+
+/* 01 / 02 chapter markers */
+.amsa-markers {
+  position: absolute; z-index: 2; right: 40px; bottom: 40px;
+  display: flex; flex-direction: column; gap: 14px;
+  font: 500 12px Manrope, sans-serif; letter-spacing: 2px;
+}
+.amsa-markers > div { display: flex; align-items: center; gap: 10px; transition: opacity .3s; }
+.amsa-markers span { width: 28px; height: 3px; background: var(--amsa-navy); }
+
+/* Stats that fade in at the end */
+.amsa-stats {
+  position: absolute; z-index: 2; left: 40px; bottom: 40px;
+  display: flex; flex-wrap: wrap; gap: 40px; transition: opacity .3s;
+}
+.amsa-stats strong { display: block; font: 800 34px Unbounded, sans-serif; }
+.amsa-stats small { display: block; font: 500 12px Manrope, sans-serif; letter-spacing: 1.5px; color: var(--amsa-muted); }
+
+/* Scroll hint */
+.amsa-hint {
+  position: absolute; z-index: 2; left: 50%; bottom: 28px; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: 8px;
+  color: var(--amsa-muted); font: 500 11px Manrope, sans-serif; letter-spacing: 3px;
+  transition: opacity .3s;
+}
+.amsa-hint svg { animation: amsa-nudge 1.6s ease-in-out infinite; }
+@keyframes amsa-nudge { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(8px); } }
+
+/* Progress bar */
+.amsa-progress {
+  position: absolute; z-index: 3; left: 0; bottom: 0; height: 4px; width: 100%;
+  background: var(--amsa-teal); transform-origin: left; transform: scaleX(0);
+}
+
+/* =================== Phones (760px and narrower) =================== */
+@media (max-width: 760px) {
+  .amsa-desk { display: none !important; }
+
+  /* Text on top, video in a box below it */
+  .amsa-stage { display: flex; flex-direction: column; }
+  .amsa-copy { order: 1; position: static; width: auto; padding: 80px 20px 0; }
+  .amsa-hl { font-size: 30px; }
+  .amsa-hbox { height: 112px; }
+
+  /* Crop the 16:9 video tightly around the chevrons */
+  .amsa-vbox { order: 2; position: relative; inset: auto; width: 100%; aspect-ratio: 4 / 3; overflow: hidden; margin-top: auto; }
+  .amsa-vid { inset: auto; left: -60%; top: -13.3%; width: 160%; height: auto; object-fit: fill; }
+
+  /* Stats and the scroll hint sit in the space above the video, not on top of the logo */
+  .amsa-stats { order: 1; position: static; padding: 24px 20px 0; gap: 28px; }
+  .amsa-hint { bottom: calc(75vw + 16px); }
+}

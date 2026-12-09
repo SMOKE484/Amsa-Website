@@ -14,6 +14,7 @@ class UIComponents {
         this.renderNavbar();
         this.renderFooter();
         this.initializeHamburger();
+        this.initializeScrollState();
         this.highlightActiveLink();
     }
 
@@ -21,29 +22,34 @@ class UIComponents {
         const navContainer = document.querySelector('nav.navbar');
         if (!navContainer) return;
 
-        // Note: Using the structure from programs.html and styling from index.css
+        const p = this.pathPrefix;
+        const links = [
+            ['programs', 'Programs'], ['about', 'About'], ['gallery', 'Gallery'],
+            ['contact', 'Contact'], ['portal', 'Portal'],
+        ];
+        const linkHtml = links
+            .map(([page, label]) => `<a href="${p}pages/${page}.html" data-page="${page}">${label}</a>`)
+            .join('');
+
+        navContainer.setAttribute('aria-label', 'Main');
         navContainer.innerHTML = `
-            <div class="nav-container">
-                <div class="nav-logo">
-                    <a href="${this.pathPrefix}index.html">
-                        <img src="${this.pathPrefix}images/amsaLogo.png" alt="Alusani Academy Logo">
-                    </a>
-                </div>
-                <div class="nav-menu" id="nav-menu">
-                    <a href="${this.pathPrefix}index.html" class="nav-link" data-page="home">Home</a>
-                    <a href="${this.pathPrefix}pages/programs.html" class="nav-link" data-page="programs">Programs</a>
-                    <a href="${this.pathPrefix}pages/about.html" class="nav-link" data-page="about">About</a>
-                    <a href="${this.pathPrefix}pages/gallery.html" class="nav-link" data-page="gallery">Gallery</a>
-                    <a href="${this.pathPrefix}pages/contact.html" class="nav-link" data-page="contact">Contact</a>
-                    <a href="${this.pathPrefix}pages/portal.html" class="nav-link" data-page="portal">Portal</a>
-                    <a href="${this.pathPrefix}pages/applications.html" class="nav-link btn-enroll">Enroll Now</a>
-                </div>
-                <div class="hamburger" id="hamburger">
-                    <span class="bar"></span>
-                    <span class="bar"></span>
-                    <span class="bar"></span>
-                </div>
+            <div class="site-hdr">
+                <a href="${p}index.html" class="site-brand" aria-label="Alusani Academy home">
+                    <img src="${p}images/hero/amsa-mark.png" alt="" width="42" height="28">
+                    <span class="site-desk" aria-hidden="true">ALUSANI ACADEMY</span>
+                    <span class="site-mob" aria-hidden="true">AMSA</span>
+                </a>
+                <div class="site-links site-desk">${linkHtml}</div>
+                <a class="site-enroll site-desk" href="${p}pages/applications.html">Enroll Now</a>
+                <button type="button" class="site-burger" id="site-menu-button" aria-label="Open menu" aria-expanded="false" aria-controls="site-menu">
+                    <svg class="site-ico-open" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+                    <svg class="site-ico-close" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+                </button>
             </div>
+            <nav class="site-mnav" id="site-menu" aria-label="Main menu" hidden>
+                ${linkHtml}
+                <a class="site-enroll" href="${p}pages/applications.html">Enroll Now</a>
+            </nav>
         `;
     }
 
@@ -144,36 +150,59 @@ class UIComponents {
         `;
     }
 
+    // Phone menu: the button opens a full-screen menu; Escape, choosing a link or
+    // widening the screen past phone size closes it.
     initializeHamburger() {
-        const hamburger = document.getElementById('hamburger');
-        const navMenu = document.getElementById('nav-menu');
+        const button = document.getElementById('site-menu-button');
+        const menu = document.getElementById('site-menu');
+        if (!button || !menu) return;
 
-        if (hamburger && navMenu) {
-            hamburger.addEventListener('click', () => {
-                hamburger.classList.toggle('active');
-                navMenu.classList.toggle('active');
-            });
+        const setMenu = (open) => {
+            button.setAttribute('aria-expanded', open ? 'true' : 'false');
+            button.setAttribute('aria-label', open ? 'Close menu' : 'Open menu');
+            menu.hidden = !open;
+            // Stop the page scrolling behind the full-screen menu.
+            document.documentElement.style.overflow = open ? 'hidden' : '';
+        };
 
-            // Close menu when a link is clicked
-            document.querySelectorAll('.nav-link').forEach(n => n.addEventListener('click', () => {
-                hamburger.classList.remove('active');
-                navMenu.classList.remove('active');
-            }));
-        }
+        button.addEventListener('click', () => setMenu(menu.hidden));
+        menu.querySelectorAll('a').forEach(link => link.addEventListener('click', () => setMenu(false)));
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !menu.hidden) {
+                setMenu(false);
+                button.focus();
+            }
+        });
+        window.matchMedia('(min-width: 961px)').addEventListener('change', (e) => {
+            if (e.matches) setMenu(false);
+        });
+    }
+
+    // A shadow once the page has scrolled; on the home page the header is
+    // see-through while it sits over the scroll hero.
+    initializeScrollState() {
+        const navbar = document.querySelector('nav.navbar');
+        if (!navbar) return;
+        const hero = document.getElementById('amsa-hero');
+
+        const update = () => {
+            navbar.classList.toggle('scrolled', window.scrollY > 100);
+            if (hero) {
+                navbar.classList.toggle('navbar--over-hero', hero.getBoundingClientRect().bottom > navbar.offsetHeight);
+            }
+        };
+        window.addEventListener('scroll', update, { passive: true });
+        window.addEventListener('resize', update);
+        update();
     }
 
     highlightActiveLink() {
-        const currentPage = window.location.pathname.split("/").pop().replace('.html', '') || 'home';
-        const navLinks = document.querySelectorAll('.nav-link');
-
-        navLinks.forEach(link => {
-            // Remove hardcoded active classes
-            link.classList.remove('active');
-            
-            // Check data-page attribute or href match
-            const pageData = link.getAttribute('data-page');
-            if (pageData === currentPage || (currentPage === 'index' && pageData === 'home')) {
-                link.classList.add('active');
+        const currentPage = window.location.pathname.split("/").pop().replace('.html', '') || 'index';
+        document.querySelectorAll('nav.navbar a[data-page]').forEach(link => {
+            if (link.getAttribute('data-page') === currentPage) {
+                link.setAttribute('aria-current', 'page');
+            } else {
+                link.removeAttribute('aria-current');
             }
         });
     }

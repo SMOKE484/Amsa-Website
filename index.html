@@ -9,76 +9,57 @@
       rel="stylesheet"
       href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css"
     />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600;800&family=Manrope:wght@400;500;700&display=swap"
+    />
     <link rel="stylesheet" href="./styling/index.css" />
+    <link rel="stylesheet" href="./styling/hero.css" />
     <link rel="stylesheet" href="./styling/mission.css" />
   </head>
   <body>
    <nav class="navbar"></nav>
 
-    <section class="home-hero">
-      <div class="home-hero-carousel">
-        <div class="home-hero-slide active">
-          <div
-            class="home-hero-image"
-            style="background-image: url('./images/home2.jpg')"
-          ></div>
-          <div class="home-hero-overlay"></div>
-        </div>
-        <div class="home-hero-slide">
-          <div
-            class="home-hero-image"
-            style="background-image: url('./images/class2.jpg')"
-          ></div>
-          <div class="home-hero-overlay"></div>
-        </div>
-        <div class="home-hero-slide">
-          <div
-            class="home-hero-image"
-            style="background-image: url('./images/awards.jpg')"
-          ></div>
-          <div class="home-hero-overlay"></div>
+    <!-- Scroll hero: scrolling moves the two videos frame by frame (scripts/hero.js).
+         The header above it is the shared site header (scripts/components.js). -->
+    <section class="amsa-hero" id="amsa-hero">
+      <div class="amsa-stage">
+        <div class="amsa-vbox" aria-hidden="true">
+          <video class="amsa-vid" id="amsa-flow" src="./images/hero/hero-flow.mp4" muted playsinline preload="auto"></video>
+          <video class="amsa-vid" id="amsa-gem" src="./images/hero/hero-gemini.mp4" muted playsinline preload="auto" style="opacity: 0"></video>
         </div>
 
-        <div class="home-hero-geometrics">
-          <div class="home-hero-geometric home-hero-geometric-1"></div>
-          <div class="home-hero-geometric home-hero-geometric-2"></div>
-          <div class="home-hero-geometric home-hero-geometric-3"></div>
-          <div class="home-hero-geometric home-hero-geometric-4"></div>
-          <div class="home-hero-geometric home-hero-geometric-5"></div>
-        </div>
-
-        <div class="home-hero-content">
-          <h1>
-            Empowering Future Leaders Through <span>Maths & Science</span>
-          </h1>
-          <p>
-            Join us at Alusani Academy and transform your fear into confidence,
-            struggle into success
-          </p>
-          <div class="home-hero-buttons">
-            <a href="programs.html" class="home-hero-btn home-hero-btn-primary"
-              >Explore Programs</a
-            >
-            <a href="./pages/portal.html" class="home-hero-btn home-hero-btn-secondary"
-              >Student Portal</a
-            >
+        <div class="amsa-copy">
+          <span class="amsa-eyebrow">ALUSANI MATHS &amp; SCIENCE ACADEMY</span>
+          <div class="amsa-hbox">
+            <h1 class="amsa-hl" id="amsa-hl-a">FROM FEAR AND STRUGGLE</h1>
+            <p class="amsa-hl" id="amsa-hl-b" aria-hidden="true" style="opacity: 0">INTO CONFIDENCE AND <span class="amsa-teal">SUCCESS</span></p>
+          </div>
+          <p class="amsa-lead amsa-desk">Empowering future leaders through Maths and Science, in Mashamba Village since 2018.</p>
+          <div class="amsa-ctas">
+            <a class="amsa-btn amsa-btn-solid" href="./pages/programs.html">EXPLORE PROGRAMS</a>
+            <a class="amsa-link" href="./pages/portal.html">STUDENT PORTAL &rarr;</a>
           </div>
         </div>
 
-        <div class="home-hero-controls">
-          <button class="home-hero-control-btn home-hero-prev-btn">
-            <i class="fas fa-chevron-left"></i>
-          </button>
-          <button class="home-hero-control-btn home-hero-next-btn">
-            <i class="fas fa-chevron-right"></i>
-          </button>
+        <div class="amsa-markers amsa-desk" aria-hidden="true">
+          <div id="amsa-mk-a"><span></span>01 STRUGGLE</div>
+          <div id="amsa-mk-b" style="opacity: 0.4"><span class="amsa-teal-bg"></span>02 SUCCESS</div>
         </div>
 
-        <div class="home-hero-indicators">
-          <span class="home-hero-indicator active" data-slide="0"></span>
-          <span class="home-hero-indicator" data-slide="1"></span>
-          <span class="home-hero-indicator" data-slide="2"></span>
+        <div class="amsa-stats" id="amsa-stats" style="opacity: 0">
+          <div><strong>97%</strong><small>PASS RATE 2023</small></div>
+          <div><strong>42</strong><small>DISTINCTIONS 2023</small></div>
         </div>
+
+        <div class="amsa-hint" id="amsa-hint" aria-hidden="true">
+          <span>SCROLL</span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>
+        </div>
+
+        <div class="amsa-progress" id="amsa-progress" aria-hidden="true"></div>
       </div>
     </section>
 
@@ -373,5 +354,6 @@
     <script src="./scripts/components.js"></script>
     <script src="./scripts/script.js"></script>
     <script src="./scripts/mission.js"></script>
+    <script src="./scripts/hero.js" defer></script>
   </body>
 </html>
