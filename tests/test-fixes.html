@@ -2954,6 +2954,21 @@
             }
         );
 
+        await test(
+            'Auto-pay — the registration-fee popup says monthly tuition is charged automatically (bold), and offers upfront instead',
+            'source verification (pages/applications.html markup)',
+            async () => {
+                const html = await fetch('../pages/applications.html').then(r => r.text());
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                const modal = doc.getElementById('paystackPaymentModal');
+                const bold = Array.from(modal.querySelectorAll('strong')).map(s => s.textContent.replace(/\s+/g, ' ').trim());
+                assert(bold.includes('Monthly tuition is charged automatically to your card on the 2nd of every month. If the card is declined, we try again daily until the 5th.'),
+                    `Bold notice missing: ${JSON.stringify(bold)}`);
+                assert(/Prefer not to\? Choose the upfront plan: one payment, never charged again\./.test(modal.textContent.replace(/\s+/g, ' ')),
+                    'The upfront line is missing');
+            }
+        );
+
         // ─── Render results ──────────────────────────────────────────────────────
         render();
     </script>
