@@ -17,18 +17,18 @@
     />
     <link rel="stylesheet" href="./styling/index.css" />
     <link rel="stylesheet" href="./styling/hero.css" />
+    <link rel="preload" as="image" href="./images/hero/frames/flow-000.webp" fetchpriority="high" />
     <link rel="stylesheet" href="./styling/mission.css" />
   </head>
   <body>
    <nav class="navbar"></nav>
 
-    <!-- Scroll hero: scrolling moves the two videos frame by frame (scripts/hero.js).
+    <!-- Scroll hero: scrolling steps through still frames drawn on a canvas (scripts/hero.js).
          The header above it is the shared site header (scripts/components.js). -->
     <section class="amsa-hero" id="amsa-hero">
       <div class="amsa-stage">
         <div class="amsa-vbox" aria-hidden="true">
-          <video class="amsa-vid" id="amsa-flow" src="./images/hero/hero-flow.mp4" muted playsinline preload="metadata"></video>
-          <video class="amsa-vid" id="amsa-gem" src="./images/hero/hero-gemini.mp4" muted playsinline preload="metadata" style="opacity: 0"></video>
+          <canvas class="amsa-vid" id="amsa-canvas" width="1280" height="720" data-frames="./images/hero/frames/"></canvas>
         </div>
 
         <div class="amsa-copy">

@@ -3280,95 +3280,162 @@
                         const found = visibleLinks(hero, name);
                         assert(found.length === 1 && pathOf(found[0]) === target, `Hero "${name}" link missing or wrong`);
                     }
-                    // The page's own <video src> files (once downloaded, the elements play an in-memory blob: copy).
-                    const page = await fetch('../index.html').then(r => r.text());
-                    const files = [...page.matchAll(/<video[^>]*\ssrc="([^"]+)"/g)].map(m => m[1]);
-                    assert(files.length === 2, `index.html has ${files.length} hero videos`);
-                    for (const f of files) {
-                        assert((await fetch(new URL(f, new URL('../index.html', location.href)), { method: 'HEAD' })).ok, `Hero video ${f} is missing`);
-                    }
                 } finally { frame.remove(); }
             }
         );
 
-        // BUG-28 — on iPhone the hero animation never reached the finished logo.
-        // The videos streamed only the piece around each seek, so a scroll
-        // outran the download and left gaps (the end, with the logo, last).
+        // BUG-28 / BUG-29 — the hero used to scrub two <video> elements. Seeking a
+        // video took 50-600 ms (janky on Android), iPhones never fetched the end
+        // (the finished logo), and the 6 MB of video competed with the page for
+        // bandwidth (slow load). It now draws a sequence of still frames on a
+        // canvas: frame N of the source video is images/hero/frames/<act>-NNN.webp.
+        const HERO_FRAMES = '/images/hero/frames/';
+        // Mean difference (0-255) between what the hero canvas shows and a frame file,
+        // both scaled down to 64x36: ~0 for the same picture, large for a blank canvas.
+        async function canvasDiff(canvas, frameName) {
+            const img = await createImageBitmap(await fetch('..' + HERO_FRAMES + frameName).then(r => r.blob()));
+            const draw = (src) => {
+                const c = document.createElement('canvas'); c.width = 64; c.height = 36;
+                const x = c.getContext('2d'); x.drawImage(src, 0, 0, 64, 36);
+                return x.getImageData(0, 0, 64, 36).data;
+            };
+            const a = draw(canvas), b = draw(img);
+            let sum = 0;
+            for (let i = 0; i < a.length; i += 4) sum += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) + Math.abs(a[i + 3] - b[i + 3]);
+            return sum / (a.length);
+        }
+        async function waitForFrame(canvas, frameName, ms = 20000) {
+            const end = Date.now() + ms;
+            let d = Infinity;
+            while (Date.now() < end) {
+                d = await canvasDiff(canvas, frameName);
+                if (d < 4) return d;
+                await new Promise(r => setTimeout(r, 250));
+            }
+            return d;
+        }
+        const scrollHeroTo = async (win, hero, p) => {
+            win.scrollTo(0, hero.offsetTop + (hero.offsetHeight - win.innerHeight) * p);
+            win.dispatchEvent(new win.Event('scroll'));
+            await nextFrames(win, 3);
+        };
+
         await test(
-            'Bug 28 — the hero downloads each video in full, so every frame (up to the finished logo) is ready when you scroll',
-            'live execution (index.html in an iframe)',
+            'Bug 29 — the hero is a frame sequence: it shows the liquid at the start, the right frame mid-scroll and the finished logo at the end',
+            'live execution (index.html in an iframe at phone width; the canvas is compared with the frame files)',
             async () => {
                 const frame = await loadPage('../index.html', 390, 844);
                 try {
                     const win = frame.contentWindow, doc = frame.contentDocument;
-                    const videos = [doc.getElementById('amsa-flow'), doc.getElementById('amsa-gem')];
-                    const fullyLoaded = (v) => v.currentSrc.startsWith('blob:') && v.duration > 0 &&
-                        v.buffered.length === 1 && v.buffered.start(0) === 0 && v.buffered.end(0) >= v.duration - 0.05;
-                    const deadline = Date.now() + 20000;
-                    while (!videos.every(fullyLoaded) && Date.now() < deadline) await new Promise(r => setTimeout(r, 200));
-                    for (const v of videos) {
-                        assert(fullyLoaded(v), `${v.id} is not fully on the device (src ${v.currentSrc.slice(0, 40)}, ${v.buffered.length} buffered ranges)`);
-                    }
-                    const gem = videos[1];
                     const hero = doc.getElementById('amsa-hero');
-                    win.scrollTo(0, hero.offsetTop + hero.offsetHeight - win.innerHeight);
-                    win.dispatchEvent(new win.Event('scroll'));
-                    await nextFrames(win, 3);
-                    if (gem.seeking) await new Promise(r => gem.addEventListener('seeked', r, { once: true }));
-                    assert(gem.currentTime > gem.duration - 0.5, `At the end of the hero the video is at ${gem.currentTime}s of ${gem.duration}s`);
-                    assert(gem.readyState >= 2, `The final frame is not ready to show (readyState ${gem.readyState})`);
+                    const canvas = hero.querySelector('canvas');
+                    assert(canvas, 'The hero has no canvas');
+                    assert(!hero.querySelector('video'), 'The hero still uses <video>');
+                    let d = await waitForFrame(canvas, 'flow-000.webp');
+                    assert(d < 4, `At the top the hero does not show the first frame (difference ${d.toFixed(1)})`);
+                    // 30% of the scroll is 2.0 s into the first video: source frame 48
+                    await scrollHeroTo(win, hero, 0.3);
+                    d = await waitForFrame(canvas, 'flow-048.webp');
+                    assert(d < 4, `At 30% the hero does not show frame 48 (difference ${d.toFixed(1)})`);
+                    // the end is the last frame of the second video: the finished logo
+                    await scrollHeroTo(win, hero, 1);
+                    d = await waitForFrame(canvas, 'gem-239.webp');
+                    assert(d < 4, `At the end the hero does not show the finished logo (difference ${d.toFixed(1)})`);
+                    // and back up again
+                    await scrollHeroTo(win, hero, 0);
+                    d = await waitForFrame(canvas, 'flow-000.webp');
+                    assert(d < 4, `Scrolling back to the top does not go back to the first frame (difference ${d.toFixed(1)})`);
                 } finally { frame.remove(); }
             }
         );
 
-        // The failure path: if the full download fails, the hero keeps streaming
-        // the file (no blank video, no crash) and still responds to scrolling.
-        function heroSandbox(fetchStub) {
+        await test(
+            'Bug 29 — the hero shows its first frame straight away, loads the other frames only after the page, and downloads no video',
+            'live execution (resource timing inside the iframe)',
+            async () => {
+                const frame = await loadPage('../index.html', 390, 844);
+                try {
+                    const win = frame.contentWindow;
+                    // A page keeps 250 resource timings by default; the page and its 242 frames are more.
+                    win.performance.setResourceTimingBufferSize(1000);
+                    const end = Date.now() + 20000;
+                    const frames = () => win.performance.getEntriesByType('resource').filter(r => new URL(r.name).pathname.startsWith(HERO_FRAMES));
+                    while (frames().length < 242 && Date.now() < end) await new Promise(r => setTimeout(r, 250));
+                    const all = frames();
+                    assert(all.length === 242, `${all.length} of the 242 frames were downloaded`);
+                    const loadAt = win.performance.getEntriesByType('navigation')[0].loadEventStart;   // the page has loaded once its load event fires
+                    const first = all.find(r => r.name.endsWith('/flow-000.webp'));
+                    assert(first && first.startTime < loadAt, 'The first frame was not requested while the page was loading');
+                    const early = all.filter(r => r !== first && r.startTime < loadAt);
+                    assert(early.length === 0, `${early.length} frames started downloading before the page had loaded`);
+                    const videos = win.performance.getEntriesByType('resource').filter(r => /\.mp4(\?|$)/.test(r.name));
+                    assert(videos.length === 0, `The page still downloads video: ${videos.map(v => v.name).join(', ')}`);
+                } finally { frame.remove(); }
+            }
+        );
+
+        // The failure path: frames that can't be loaded. Runs hero.js in a sandbox
+        // whose <img> loads fail for the chosen frames.
+        function heroSandbox(failPattern) {
             return new Promise((resolve, reject) => {
                 const frame = document.createElement('iframe');
                 frame.style.cssText = 'position:absolute;left:-10000px;top:0;width:390px;height:844px;border:0';
                 frame.srcdoc = `<!doctype html><html><head>
                     <link rel="stylesheet" href="../styling/hero.css">
-                    <script>window.__warnings = []; console.warn = (...a) => window.__warnings.push(a.map(String).join(' '));
-                        window.fetch = ${fetchStub};<\/script></head><body>
+                    <script>
+                        window.__warnings = []; console.warn = (...a) => window.__warnings.push(a.map(String).join(' '));
+                        window.__errors = []; window.addEventListener('error', e => window.__errors.push(e.message));
+                        const d = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+                        Object.defineProperty(HTMLImageElement.prototype, 'src', {
+                            get() { return d.get.call(this); },
+                            set(v) { d.set.call(this, ${failPattern}.test(v) ? '../images/hero/frames/missing.webp' : v); },
+                        });
+                    <\/script></head><body>
                     <section class="amsa-hero" id="amsa-hero"><div class="amsa-stage">
-                        <div class="amsa-vbox"><video class="amsa-vid" id="amsa-flow" src="../images/hero/hero-flow.mp4" muted playsinline preload="auto"></video>
-                        <video class="amsa-vid" id="amsa-gem" src="../images/hero/hero-gemini.mp4" muted playsinline preload="auto"></video></div>
+                        <div class="amsa-vbox"><canvas class="amsa-vid" id="amsa-canvas" width="1280" height="720" data-frames="../images/hero/frames/"></canvas></div>
                         <h1 class="amsa-hl" id="amsa-hl-a">FROM FEAR AND STRUGGLE</h1>
                         <p class="amsa-hl" id="amsa-hl-b" aria-hidden="true">INTO CONFIDENCE AND SUCCESS</p>
                         <div id="amsa-stats"></div><div id="amsa-hint"></div><div id="amsa-progress"></div>
                     </div></section><div style="height:200vh"></div>
                     <script src="../scripts/hero.js"><\/script></body></html>`;
-                frame.onload = () => setTimeout(() => resolve(frame), 1500);
+                frame.onload = () => setTimeout(() => resolve(frame), 500);
                 frame.onerror = reject;
                 document.body.appendChild(frame);
             });
         }
         await test(
-            'Bug 28 — if the full video download fails (offline, or a 404), the hero keeps streaming the video and still animates',
-            'live execution (hero.js in a sandbox iframe with a failing fetch)',
+            'Bug 29 — a frame that fails to load is replaced by the nearest one, the failure is logged, and the hero keeps working',
+            'live execution (hero.js in a sandbox iframe where the last frame of each video fails)',
             async () => {
-                for (const [label, stub] of [
-                    ['fetch rejects', '() => Promise.reject(new Error("offline"))'],
-                    ['404', '() => Promise.resolve(new Response("", { status: 404 }))'],
-                ]) {
-                    const frame = await heroSandbox(stub);
-                    try {
-                        const win = frame.contentWindow, doc = frame.contentDocument;
-                        for (const id of ['amsa-flow', 'amsa-gem']) {
-                            const v = doc.getElementById(id);
-                            assert(/\/images\/hero\/hero-(flow|gemini)\.mp4$/.test(v.getAttribute('src')),
-                                `${label}: ${id} lost its video (src ${v.getAttribute('src')})`);
-                        }
-                        assert(win.__warnings.some(w => w.startsWith('[hero]')), `${label}: the failed download was not logged`);
-                        const hero = doc.getElementById('amsa-hero');
-                        win.scrollTo(0, hero.offsetHeight - win.innerHeight);
-                        win.dispatchEvent(new win.Event('scroll'));
-                        await nextFrames(win, 3);
-                        assert(doc.getElementById('amsa-hl-b').getAttribute('aria-hidden') === 'false',
-                            `${label}: the hero stopped responding to scrolling`);
-                    } finally { frame.remove(); }
-                }
+                const frame = await heroSandbox('/(flow-073|gem-239)\\.webp/');
+                try {
+                    const win = frame.contentWindow, doc = frame.contentDocument;
+                    const hero = doc.getElementById('amsa-hero');
+                    const canvas = doc.getElementById('amsa-canvas');
+                    await scrollHeroTo(win, hero, 1);
+                    const d = await waitForFrame(canvas, 'gem-238.webp');
+                    assert(d < 4, `With the last frame missing the hero does not show the one before it (difference ${d.toFixed(1)})`);
+                    assert(win.__warnings.some(w => w.startsWith('[hero]') && /gem-239/.test(w)), 'The failed frame was not logged');
+                    assert(doc.getElementById('amsa-hl-b').getAttribute('aria-hidden') === 'false', 'The hero stopped responding to scrolling');
+                    assert(win.__errors.length === 0, `Uncaught errors: ${win.__errors.join('; ')}`);
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'Bug 29 — if no frame loads at all (offline), the hero still animates its text and shows no error',
+            'live execution (hero.js in a sandbox iframe where every frame fails)',
+            async () => {
+                const frame = await heroSandbox('/\\.webp/');
+                try {
+                    const win = frame.contentWindow, doc = frame.contentDocument;
+                    const hero = doc.getElementById('amsa-hero');
+                    await new Promise(r => setTimeout(r, 1500));
+                    await scrollHeroTo(win, hero, 1);
+                    assert(doc.getElementById('amsa-hl-b').getAttribute('aria-hidden') === 'false', 'The hero stopped responding to scrolling');
+                    assert(win.__errors.length === 0, `Uncaught errors: ${win.__errors.join('; ')}`);
+                    assert(win.__warnings.some(w => w.startsWith('[hero]')), 'The failed frames were not logged');
+                } finally { frame.remove(); }
             }
         );
 
