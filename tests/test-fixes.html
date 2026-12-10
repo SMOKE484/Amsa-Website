@@ -3687,6 +3687,208 @@
             }
         );
 
+        // ─── About page redesign (pages/about.html, scripts/about.js) ───
+        const scrollPageTo = async (win, y) => {
+            win.scrollTo(0, y);
+            win.dispatchEvent(new win.Event('scroll'));
+            await nextFrames(win, 3);
+        };
+        const ABOUT_HEADINGS = ['OUR STORY OF TRANSFORMATION', 'MEET MASASE HANGWANI', 'CREATING A HAVEN FOR LEARNING',
+            'OUR TEACHING PHILOSOPHY', 'OUR CAMPUS', 'MEET OUR DEDICATED TEAM', 'BE PART OF THE NEXT CHAPTER'];
+
+        await test(
+            'About page — shows every section of the new design, all 7 team members, and every photo loads',
+            'live execution (about.html in an iframe at laptop width)',
+            async () => {
+                const frame = await loadPage('../pages/about.html');
+                try {
+                    const doc = frame.contentDocument, main = doc.querySelector('main');
+                    assert(main, 'The About page has no <main>');
+                    const headings = [...main.querySelectorAll('h1, h2')].map(h => h.textContent.replace(/\s+/g, ' ').trim());
+                    for (const h of ABOUT_HEADINGS) assert(headings.includes(h), `Missing heading "${h}" (found: ${headings.join(' | ')})`);
+                    const team = [...doc.getElementById('team').querySelectorAll('h3')].map(h => h.textContent.trim());
+                    for (const name of ['Mr Masase T', 'Mr Mudau HBE', 'Mr Tshikamuroho M', 'Mr Chabalala L', 'Ms Mitileni N', 'Ms Muavhi P', 'Miss Mashamba P']) {
+                        assert(team.includes(name), `Team member "${name}" is missing`);
+                    }
+                    assert(!/\[REST OF BIO\]/.test(main.textContent), 'A design placeholder "[REST OF BIO]" is on the page');
+                    for (const img of main.querySelectorAll('img')) {
+                        assert((await fetch(img.src)).ok, `Photo missing: ${img.getAttribute('src')}`);
+                    }
+                    assert(!doc.querySelector('.ab-header, #ab-burger'), 'The design\'s own header is on the page as well as the site header');
+                    assert(doc.querySelector('footer') && doc.querySelector('footer').textContent.trim().length > 0, 'The site footer is missing');
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'About page — the Community Impact section is back (after the team, before the closing band) with its 3 initiatives and photo',
+            'live execution',
+            async () => {
+                const frame = await loadPage('../pages/about.html');
+                try {
+                    const doc = frame.contentDocument, main = doc.querySelector('main');
+                    const h2s = [...main.querySelectorAll('h2')];
+                    const names = h2s.map(h => h.textContent.replace(/\s+/g, ' ').trim());
+                    const at = names.indexOf('OUR COMMUNITY IMPACT');
+                    assert(at !== -1, `No "OUR COMMUNITY IMPACT" heading (found: ${names.join(' | ')})`);
+                    assert(names[at - 1] === 'MEET OUR DEDICATED TEAM' && names[at + 1] === 'BE PART OF THE NEXT CHAPTER',
+                        `Community Impact is in the wrong place: ${names.join(' | ')}`);
+                    const section = h2s[at].closest('section');
+                    assert(shownIn(section), 'The Community Impact section is not visible');
+                    assert(/education is the cornerstone of community development/i.test(section.textContent), 'The section\'s intro text is missing');
+                    const items = [...section.querySelectorAll('h3')].map(h => h.textContent.trim());
+                    for (const name of ['Saturday School Program', 'Teacher Development', 'University Preparation']) {
+                        assert(items.includes(name), `Initiative "${name}" is missing (found: ${items.join(', ')})`);
+                    }
+                    const img = section.querySelector('img');
+                    assert(img && img.alt.trim().length > 0, 'The section has no described photo');
+                    assert((await fetch(img.src)).ok, `Photo missing: ${img.getAttribute('src')}`);
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'About page — every link goes somewhere real (no "#" placeholders), and the buttons go where they say',
+            'live execution',
+            async () => {
+                const frame = await loadPage('../pages/about.html');
+                try {
+                    const main = frame.contentDocument.querySelector('main');
+                    for (const a of main.querySelectorAll('a[href]')) {
+                        const href = a.getAttribute('href');
+                        assert(href !== '#' && href !== '', `"${accName(a)}" links to "${href}"`);
+                        const url = new URL(a.href);
+                        if (url.hash && url.pathname === frame.contentWindow.location.pathname) {
+                            assert(frame.contentDocument.getElementById(url.hash.slice(1)), `"${accName(a)}" points to missing #${url.hash.slice(1)}`);
+                        } else {
+                            assert((await fetch(url.pathname)).ok, `"${accName(a)}" goes to ${url.pathname}, which does not exist`);
+                        }
+                    }
+                    const expect = [['Read our story ↓', '#story'], ['Meet the team', '#team'], ['Enroll now', '/pages/applications.html'],
+                        ['View programs', '/pages/programs.html'], ['View full gallery →', '/pages/gallery.html']];
+                    for (const [name, target] of expect) {
+                        const found = visibleLinks(main, name);
+                        assert(found.length === 1, `${found.length} visible "${name}" links`);
+                        const got = target.startsWith('#') ? new URL(found[0].href).hash : pathOf(found[0]);
+                        assert(got === target, `"${name}" goes to ${got}, expected ${target}`);
+                    }
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'About page — the campus gallery: next, previous (wrapping round) and the thumbnails change the photo and the counter',
+            'live execution',
+            async () => {
+                const frame = await loadPage('../pages/about.html');
+                try {
+                    const doc = frame.contentDocument;
+                    const gallery = doc.getElementById('cp-h').closest('section');
+                    const counter = () => [...gallery.querySelectorAll('span')].map(s => s.textContent.trim()).find(t => /^\d+ \/ \d+$/.test(t));
+                    const featured = () => gallery.querySelector('img');   // the big photo is the first one
+                    const wait = () => new Promise(r => setTimeout(r, 250));
+                    assert(counter() === '1 / 5', `Counter starts at ${counter()}`);
+                    const first = featured().src;
+                    visibleButton(gallery, 'Next photo').click(); await wait();
+                    assert(counter() === '2 / 5', `After Next: ${counter()}`);
+                    assert(featured().src !== first, 'Next did not change the photo');
+                    visibleButton(gallery, 'Previous photo').click(); await wait();
+                    visibleButton(gallery, 'Previous photo').click(); await wait();
+                    assert(counter() === '5 / 5', `Previous from the first photo should wrap to the last: ${counter()}`);
+                    const thumb = [...gallery.querySelectorAll('button')].find(b => /^show photo 3/.test(accName(b)));
+                    assert(thumb, 'No thumbnail button for photo 3');
+                    thumb.click(); await wait();
+                    assert(counter() === '3 / 5', `After clicking thumbnail 3: ${counter()}`);
+                    assert(thumb.getAttribute('aria-pressed') === 'true', 'The chosen thumbnail is not marked as pressed');
+                    assert(featured().alt && featured().alt === thumb.getAttribute('aria-label').replace(/^Show photo 3: /, ''), 'The big photo\'s description does not match the thumbnail');
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'About page — the stats count up to their real numbers, and Replay restarts the tree without errors',
+            'live execution',
+            async () => {
+                const frame = await loadPage('../pages/about.html');
+                try {
+                    const win = frame.contentWindow, doc = frame.contentDocument;
+                    const errors = [];
+                    win.addEventListener('error', e => errors.push(e.message));
+                    await new Promise(r => setTimeout(r, 1900));   // the count-up takes 1.6 s
+                    const stats = [...doc.querySelectorAll('main strong')].map(s => s.textContent.trim());
+                    for (const v of ['300', '96%', '42']) assert(stats.includes(v), `Stat ${v} not shown (stats: ${stats.join(', ')})`);
+                    const replay = visibleButton(doc, 'Replay the growing tree');
+                    assert(replay, 'No visible Replay button');
+                    replay.click();
+                    await nextFrames(win, 3);
+                    assert(errors.length === 0, `Errors: ${errors.join('; ')}`);
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'About page — scrolling grows the roots: the timeline flowers are closed at the top and open once you scroll past them',
+            'live execution (flower petal size measured before and after scrolling)',
+            async () => {
+                const frame = await loadPage('../pages/about.html', 1280, 800);
+                try {
+                    const win = frame.contentWindow, doc = frame.contentDocument;
+                    await new Promise(r => setTimeout(r, 400));   // the roots are measured shortly after load
+                    const petalSize = () => {
+                        const p = doc.querySelector('[data-bloom] svg g g path');   // the first petal of the first flower
+                        const r = p.getBoundingClientRect();
+                        return r.width * r.height;
+                    };
+                    await scrollPageTo(win, 0);
+                    await new Promise(r => setTimeout(r, 900));
+                    assert(petalSize() < 1, `A flower is already open at the top of the page (${petalSize().toFixed(1)})`);
+                    const last = [...doc.querySelectorAll('[data-bloom]')].pop();
+                    await scrollPageTo(win, last.getBoundingClientRect().top + win.scrollY);
+                    await new Promise(r => setTimeout(r, 1500));
+                    assert(petalSize() > 20, `The first flower did not open after scrolling past it (${petalSize().toFixed(1)})`);
+                    const roots = doc.getElementById('ab-roots');
+                    assert(roots && roots.querySelectorAll('path').length > 5, 'No roots were drawn');
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'About page — on a phone nothing is wider than the screen and the first heading is below the fixed header',
+            'live execution (iframe at 390px wide)',
+            async () => {
+                const frame = await loadPage('../pages/about.html', 390, 844);
+                try {
+                    const win = frame.contentWindow, doc = frame.contentDocument;
+                    await new Promise(r => setTimeout(r, 300));
+                    assert(doc.documentElement.scrollWidth <= win.innerWidth, `The page scrolls sideways (${doc.documentElement.scrollWidth}px wide on a ${win.innerWidth}px screen)`);
+                    const header = doc.querySelector('nav.navbar').getBoundingClientRect();
+                    const crumb = doc.querySelector('main nav[aria-label="Breadcrumb"]').getBoundingClientRect();
+                    assert(crumb.top >= header.bottom, `The breadcrumb (top ${crumb.top}) is hidden under the header (bottom ${header.bottom})`);
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'About page — the headline "TRANSFORMATION" fits its column (not cut off on a phone, not over the tree drawing on a laptop)',
+            'live execution (the headline\'s words measured at 390, 768, 1280 and 1440px wide)',
+            async () => {
+                for (const [w, h] of [[390, 844], [768, 1024], [1280, 800], [1440, 900]]) {
+                    const frame = await loadPage('../pages/about.html', w, h);
+                    try {
+                        const doc = frame.contentDocument;
+                        await doc.fonts.ready;
+                        const h1 = doc.querySelector('main h1');
+                        const word = [...h1.querySelectorAll('span')].find(s => s.textContent.trim() === 'TRANSFORMATION');
+                        const r = word.getBoundingClientRect();
+                        const art = doc.querySelector('main [role="img"]').getBoundingClientRect();
+                        assert(r.right <= frame.contentWindow.innerWidth - 8, `${w}px: TRANSFORMATION ends at ${Math.round(r.right)}px, past the screen edge`);
+                        const sideBySide = art.left > h1.getBoundingClientRect().left + 100;
+                        if (sideBySide) assert(r.right <= art.left, `${w}px: TRANSFORMATION (ends ${Math.round(r.right)}px) runs into the tree drawing (starts ${Math.round(art.left)}px)`);
+                    } finally { frame.remove(); }
+                }
+            }
+        );
+
         // ─── Render results ──────────────────────────────────────────────────────
         render();
     </script>
