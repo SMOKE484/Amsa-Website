@@ -1,8 +1,9 @@
 
 import { elements } from './constants.js';
-import { sanitizeInput, validateEmail, validatePhone, validateId, validateDate, validateFile, showToast, withErrorHandling, retryOperation, updateProgressIndicator } from './utilities.js';
+import { sanitizeInput, validateEmail, validatePhone, validateId, validateDate, showToast, withErrorHandling, retryOperation, updateProgressIndicator } from './utilities.js';
 import { showSection, updateSubjects } from './ui.js';
 import { signaturePads } from './signature.js';
+import { checkDocumentFile } from './uploadRules.js';
 
 // Form state management
 const formState = {
@@ -25,11 +26,11 @@ export function validateApplicationForm(data) {
     if (!data.gender) errors.push('Please select a gender');
     if (!data.parentName?.trim()) errors.push('Parent full name is required');
     if (!data.parentRelationship?.trim()) errors.push('Relationship to student is required');
-    if (!data.reportCardFile || !validateFile(data.reportCardFile, ['application/pdf'], 5 * 1024 * 1024)) errors.push('Valid report card PDF is required (max 5MB)');
+    if (!checkDocumentFile(data.reportCardFile).ok) errors.push('A report card is required (PDF, photo or Word document, max 10MB)');
     // A re-enrolling learner's ID document from last year is kept on file
     // (idDocumentOnFile); a new one is optional, but must be valid if chosen.
-    const idFileOk = data.idDocumentFile && validateFile(data.idDocumentFile, ['application/pdf', 'image/jpeg', 'image/png'], 5 * 1024 * 1024);
-    if (data.idDocumentFile ? !idFileOk : !data.idDocumentOnFile) errors.push('Valid ID document is required (PDF or image, max 5MB)');
+    const idFileOk = data.idDocumentFile && checkDocumentFile(data.idDocumentFile).ok;
+    if (data.idDocumentFile ? !idFileOk : !data.idDocumentOnFile) errors.push('An ID document is required (PDF, photo or Word document, max 10MB)');
     if (data.selectedSubjects.length === 0) errors.push('Please select at least one subject');
     
     return errors.length > 0 ? errors : null;

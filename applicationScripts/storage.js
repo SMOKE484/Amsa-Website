@@ -1,6 +1,6 @@
 // applicationScripts/storage.js
 
-import { showToast, validateFile } from './utilities.js';
+import { checkDocumentFile } from './uploadRules.js';
 
 // ==========================================
 // CONFIGURATION
@@ -62,18 +62,27 @@ export async function uploadFile(file, fileType) {
 export function handleFileUpload(e, fileType) {
   if (e.target.files.length > 0) {
     const file = e.target.files[0];
-    const acceptedTypes = fileType === 'reportCard' 
-      ? ['application/pdf'] 
-      : ['application/pdf', 'image/jpeg', 'image/png'];
-      
-    if (!validateFile(file, acceptedTypes, 5 * 1024 * 1024)) {
+    const uploadBox = document.getElementById(`${fileType}Upload`);
+    const statusText = document.getElementById(`${fileType}Name`);
+    const check = checkDocumentFile(file);
+
+    if (!check.ok) {
+        // Tell the learner why, next to the picker, instead of silently dropping the file.
         e.target.value = '';
+        resetUploadBox(uploadBox);
+        if (statusText) {
+            statusText.textContent = check.reason;
+            statusText.setAttribute('role', 'alert');
+            statusText.style.color = '#c0392b';
+        }
         return;
     }
 
-    const uploadBox = document.getElementById(`${fileType}Upload`);
-    
     if (uploadBox) {
+        if (uploadBox.dataset.defaultText === undefined) {
+            uploadBox.dataset.defaultText = uploadBox.querySelector('p')?.textContent || '';
+            uploadBox.dataset.defaultIcon = uploadBox.querySelector('i')?.className || '';
+        }
         uploadBox.style.borderColor = '#44c0b6'; 
         uploadBox.style.borderStyle = 'solid';
         uploadBox.style.backgroundColor = 'rgba(68, 192, 182, 0.05)'; 
@@ -94,11 +103,32 @@ export function handleFileUpload(e, fileType) {
         }
     }
 
-    const statusText = document.getElementById(`${fileType}Name`); 
     if (statusText) {
-        statusText.innerHTML = ''; 
+        statusText.textContent = '';
+        statusText.removeAttribute('role');
+        statusText.style.color = '';
     }
   }
+}
+
+// Puts a picker back to its "Click to upload" look after a rejected file.
+function resetUploadBox(uploadBox) {
+    if (!uploadBox || uploadBox.dataset.defaultText === undefined) return;
+    uploadBox.style.borderColor = '';
+    uploadBox.style.borderStyle = '';
+    uploadBox.style.backgroundColor = '';
+    const icon = uploadBox.querySelector('i');
+    const text = uploadBox.querySelector('p');
+    if (icon) {
+        icon.className = uploadBox.dataset.defaultIcon;
+        icon.style.color = '';
+        icon.style.fontSize = '';
+    }
+    if (text) {
+        text.textContent = uploadBox.dataset.defaultText;
+        text.style.color = '';
+        text.style.fontWeight = '';
+    }
 }
 
 export function handleFileDrop(e, uploadArea) {

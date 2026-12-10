@@ -2433,6 +2433,92 @@
         );
 
         await test(
+            'Document uploads — report card and ID accept PDF, photos (JPG, PNG, HEIC, WEBP) and Word; reject others with a reason',
+            'live execution',
+            async () => {
+                const { checkDocumentFile, DOCUMENT_MAX_BYTES } = await import('../applicationScripts/uploadRules.js');
+                const f = (name, type, size = 1000) => {
+                    const file = new File(['x'], name, { type });
+                    Object.defineProperty(file, 'size', { value: size });
+                    return file;
+                };
+                const good = [
+                    f('report.pdf', 'application/pdf'), f('photo.jpg', 'image/jpeg'), f('PHOTO.JPEG', 'image/jpeg'),
+                    f('scan.png', 'image/png'), f('iphone.heic', 'image/heic'), f('iphone.HEIC', ''),
+                    f('iphone.heif', 'image/heif'), f('pic.webp', 'image/webp'), f('report.docx',
+                        'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
+                    f('report.doc', 'application/msword'), f('android.jpg', 'application/octet-stream'),
+                    f('edge.pdf', 'application/pdf', DOCUMENT_MAX_BYTES),
+                ];
+                for (const file of good) {
+                    const r = checkDocumentFile(file);
+                    assert(r.ok, `${file.name} (${file.type || 'no type'}) should be accepted: ${r.reason}`);
+                }
+                assert(DOCUMENT_MAX_BYTES === 10 * 1024 * 1024, 'Limit should be 10MB (phone photos are often over 5MB)');
+                const bad = [
+                    [null, /choose/i], [f('virus.exe', 'application/x-msdownload'), /PDF|photo|Word/i],
+                    [f('page.html', 'text/html'), /PDF|photo|Word/i], [f('noext', ''), /PDF|photo|Word/i],
+                    [f('fake.pdf', 'text/html'), /PDF|photo|Word/i], [f('big.jpg', 'image/jpeg', DOCUMENT_MAX_BYTES + 1), /10MB/],
+                    [f('empty.pdf', 'application/pdf', 0), /empty/i],
+                ];
+                for (const [file, why] of bad) {
+                    const r = checkDocumentFile(file);
+                    assert(!r.ok, `${file ? file.name : 'no file'} should be rejected`);
+                    assert(why.test(r.reason), `Reason for ${file ? file.name : 'no file'} should explain: got "${r.reason}"`);
+                }
+            }
+        );
+
+        await test(
+            'Document uploads — the application form accepts a JPG report card and a HEIC ID, and still rejects an .exe',
+            'live execution',
+            async () => {
+                const { validateApplicationForm } = await import('../applicationScripts/form.js');
+                const base = { firstName: 'T', lastName: 'M', school: 'S', email: 'a@b.co', phone: '0821234567',
+                    parentEmail: 'p@b.co', parentPhone: '0831234567', grade: '10', gender: 'female',
+                    parentName: 'P', parentRelationship: 'Mother', selectedSubjects: ['Mathematics'] };
+                const errs = (d) => validateApplicationForm(d) || [];
+                const jpg = new File(['x'], 'report.jpg', { type: 'image/jpeg' });
+                const heic = new File(['x'], 'id.heic', { type: '' });
+                const exe = new File(['x'], 'id.exe', { type: 'application/x-msdownload' });
+                assert(!errs({ ...base, reportCardFile: jpg, idDocumentFile: heic }).some(e => /report card|ID document/i.test(e)),
+                    `JPG report + HEIC ID rejected: ${errs({ ...base, reportCardFile: jpg, idDocumentFile: heic })}`);
+                assert(errs({ ...base, reportCardFile: exe, idDocumentFile: heic }).some(e => /report card/i.test(e)), '.exe report card must be rejected');
+            }
+        );
+
+        await test(
+            'Document uploads — picking an unsupported file tells the student why (no silent discard); a good file shows its name',
+            'live execution',
+            async () => {
+                const { handleFileUpload } = await import('../applicationScripts/storage.js');
+                const status = document.getElementById('reportCardName');
+                const input = { files: [new File(['x'], 'virus.exe', { type: 'application/x-msdownload' })], value: 'C:\\virus.exe' };
+                handleFileUpload({ target: input }, 'reportCard');
+                assert(input.value === '', 'The rejected file should be cleared');
+                assert(/PDF|photo|Word/i.test(status.textContent), `The student should be told what is accepted, got "${status.textContent}"`);
+                const ok = { files: [new File(['x'], 'report.jpg', { type: 'image/jpeg' })], value: 'C:\\report.jpg' };
+                handleFileUpload({ target: ok }, 'reportCard');
+                assert(ok.value !== '', 'A JPG report card should be kept');
+                assert(status.textContent === '', `The earlier error should clear, got "${status.textContent}"`);
+            }
+        );
+
+        await test(
+            'Document uploads — applications.html file pickers offer exactly the accepted formats (sync with uploadRules.js)',
+            'source verification',
+            async () => {
+                const { DOCUMENT_ACCEPT } = await import('../applicationScripts/uploadRules.js');
+                const html = await (await fetch('../pages/applications.html')).text();
+                const doc = new DOMParser().parseFromString(html, 'text/html');
+                for (const id of ['reportCard', 'idDocument']) {
+                    assert(doc.getElementById(id).getAttribute('accept') === DOCUMENT_ACCEPT,
+                        `#${id} accept="${doc.getElementById(id).getAttribute('accept')}" should be "${DOCUMENT_ACCEPT}"`);
+                }
+            }
+        );
+
+        await test(
             'Re-enrolment — admin previous-year panel: loads once on open, shows the record, and has empty and error states with retry',
             'live execution',
             async () => {
