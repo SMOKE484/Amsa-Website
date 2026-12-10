@@ -3889,6 +3889,205 @@
             }
         );
 
+        // ─── Contact page redesign (pages/contact.html, scripts/contact.js) ───
+        const CONTACT_HEADINGS = ['GET IN TOUCH', 'CONTACT INFORMATION', 'SEND US A MESSAGE', 'FIND US'];
+        const fieldByLabel = (root, text) => {
+            const label = [...root.querySelectorAll('label')].find(l => l.textContent.trim().toLowerCase() === text.toLowerCase());
+            return label && root.ownerDocument.getElementById(label.htmlFor);
+        };
+        // The error shown under a field: the element its aria-describedby names, if the visitor can see it.
+        const fieldError = (field) => {
+            const el = field.ownerDocument.getElementById(field.getAttribute('aria-describedby'));
+            return shownIn(el) ? el.textContent.trim() : '';
+        };
+        const fillContactForm = (doc, { name = 'Test Parent', email = 'parent@example.com', topic = 'Enrolment', message = 'When do Grade 10 classes start?' } = {}) => {
+            const form = doc.querySelector('main form');
+            const set = (label, v) => {
+                const f = fieldByLabel(form, label);
+                f.value = v;
+                f.dispatchEvent(new f.ownerDocument.defaultView.Event('input', { bubbles: true }));
+            };
+            set('Full name', name); set('Email address', email); set('Subject', topic); set('Message', message);
+            return form;
+        };
+
+        await test(
+            'Contact page — shows every section of the new design with the shared header and footer, and every image loads',
+            'live execution (contact.html in an iframe at laptop width)',
+            async () => {
+                const frame = await loadPage('../pages/contact.html');
+                try {
+                    const doc = frame.contentDocument, main = doc.querySelector('main');
+                    assert(main, 'The Contact page has no <main>');
+                    const headings = [...main.querySelectorAll('h1, h2')].map(h => h.textContent.replace(/\s+/g, ' ').trim());
+                    for (const h of CONTACT_HEADINGS) assert(headings.includes(h), `Missing heading "${h}" (found: ${headings.join(' | ')})`);
+                    for (const text of ['346 Mahosi Street, Tshianangani, Ha-Mashamba, 0942', '+27 76 106 3120', 'amsaforthenation@gmail.com']) {
+                        assert(main.textContent.includes(text), `"${text}" is not on the page`);
+                    }
+                    for (const img of doc.querySelectorAll('main img')) {
+                        assert((await fetch(img.src)).ok, `Image missing: ${img.getAttribute('src')}`);
+                    }
+                    assert(!doc.querySelector('.ct-header, #ct-burger, #ct-mnav'), 'The design\'s own header is on the page as well as the site header');
+                    assert(doc.querySelector('footer') && doc.querySelector('footer').textContent.trim().length > 0, 'The site footer is missing');
+                    assert(!/existing site footer goes here/i.test(doc.documentElement.innerHTML), 'The design\'s footer placeholder comment is still there');
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'Contact page — every link goes somewhere real (no "#" placeholders): call, email, maps and "Send a message"',
+            'live execution',
+            async () => {
+                const frame = await loadPage('../pages/contact.html');
+                try {
+                    const doc = frame.contentDocument, main = doc.querySelector('main');
+                    for (const a of main.querySelectorAll('a[href]')) {
+                        const href = a.getAttribute('href');
+                        assert(href !== '#' && href !== '', `"${accName(a)}" links to "${href}"`);
+                        const url = new URL(a.href);
+                        if (/^(tel|mailto):$/.test(url.protocol) || url.hostname === 'www.google.com') continue;
+                        if (url.hash && url.pathname === frame.contentWindow.location.pathname) {
+                            assert(doc.getElementById(url.hash.slice(1)), `"${accName(a)}" points to missing #${url.hash.slice(1)}`);
+                        } else {
+                            assert((await fetch(url.pathname)).ok, `"${accName(a)}" goes to ${url.pathname}, which does not exist`);
+                        }
+                    }
+                    const send = visibleLinks(main, 'Send a message ↓');
+                    assert(send.length === 1 && new URL(send[0].href).hash === '#message', '"Send a message" does not go to the form');
+                    assert(doc.getElementById('message').querySelector('form'), '#message does not hold the form');
+                    for (const name of ['Call us', 'Call now →']) {
+                        const found = visibleLinks(main, name);
+                        assert(found.length === 1 && found[0].getAttribute('href') === 'tel:+27761063120', `"${name}" does not call +27 76 106 3120`);
+                    }
+                    const email = visibleLinks(main, 'Send an email →');
+                    assert(email.length === 1 && email[0].getAttribute('href') === 'mailto:amsaforthenation@gmail.com', '"Send an email" does not email AMSA');
+                    // The maps links go to the academy's own pin (its coordinates), like the old embedded Google Map.
+                    for (const name of ['Open in maps →', 'Get directions', 'Open map']) {
+                        const found = visibleLinks(main, name);
+                        assert(found.length === 1, `${found.length} visible "${name}" links`);
+                        const url = new URL(found[0].href);
+                        assert(url.hostname === 'www.google.com' && url.pathname.startsWith('/maps'), `"${name}" is not a Google Maps link`);
+                        assert(/-23\.23\d+,30\.14\d+/.test(decodeURIComponent(url.search)), `"${name}" does not point at the academy (${url.search})`);
+                    }
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'Contact page — sending an empty form shows an error under every field, focuses the first one, and fixing a field clears its error',
+            'live execution (the form submitted with nothing filled in, then the name typed)',
+            async () => {
+                const frame = await loadPage('../pages/contact.html');
+                try {
+                    const doc = frame.contentDocument, form = doc.querySelector('main form');
+                    const before = frame.contentWindow.location.href;
+                    visibleButton(form, 'Send message →').click();
+                    await nextFrames(frame.contentWindow);
+                    const fields = ['Full name', 'Email address', 'Subject', 'Message'].map(l => [l, fieldByLabel(form, l)]);
+                    for (const [label, f] of fields) {
+                        assert(f, `No field labelled "${label}"`);
+                        assert(fieldError(f).length > 0, `No error shown under "${label}"`);
+                        assert(f.getAttribute('aria-invalid') === 'true', `"${label}" is not marked invalid`);
+                    }
+                    assert(doc.activeElement === fields[0][1], 'Focus did not move to the first field that needs fixing');
+                    assert(shownIn(form), 'The form disappeared');
+                    assert(frame.contentWindow.location.href === before, 'The page navigated away on an invalid form');
+                    fillContactForm(doc, { email: 'not-an-email', message: 'short' });
+                    assert(fieldError(fields[0][1]) === '', `The name error did not clear: "${fieldError(fields[0][1])}"`);
+                    assert(/valid email/i.test(fieldError(fields[1][1])), `Bad email shows: "${fieldError(fields[1][1])}"`);
+                    assert(/at least 10/i.test(fieldError(fields[3][1])), `A 5-letter message shows: "${fieldError(fields[3][1])}"`);
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'Contact page — with no form service set up, a valid message opens the email app addressed to AMSA and says plainly to press Send there',
+            'live execution (the email-app opener is stubbed so the test page is not navigated)',
+            async () => {
+                const frame = await loadPage('../pages/contact.html');
+                try {
+                    const win = frame.contentWindow, doc = frame.contentDocument;
+                    const opened = [];
+                    win.amsaContactOpenMail = (url) => opened.push(url);
+                    const form = fillContactForm(doc, { message: 'Hello AMSA & team, when do classes start?' });
+                    visibleButton(form, 'Send message →').click();
+                    await nextFrames(win);
+                    assert(opened.length === 1, `The email app was opened ${opened.length} times`);
+                    const url = new URL(opened[0]);
+                    assert(url.protocol === 'mailto:' && url.pathname === 'amsaforthenation@gmail.com', `Opened ${opened[0]}`);
+                    const params = new URLSearchParams(url.search.replace(/\+/g, '%2B'));
+                    assert(params.get('subject') === '[Website] Enrolment', `Subject: ${params.get('subject')}`);
+                    const body = params.get('body');
+                    assert(body.includes('Hello AMSA & team, when do classes start?') && body.includes('Test Parent') && body.includes('parent@example.com'), `Body: ${body}`);
+                    assert(!shownIn(form), 'The form is still shown after sending');
+                    const status = doc.querySelector('main [role="status"]');
+                    assert(shownIn(status), 'No confirmation is shown');
+                    assert(/press send/i.test(status.textContent), `The confirmation does not tell the visitor to press Send in their email app: "${status.textContent.replace(/\s+/g, ' ').trim()}"`);
+                    const again = [...status.querySelectorAll('a[href^="mailto:"]')];
+                    assert(again.length >= 1, 'No way to open the email again (or email directly) if the app did not open');
+                    visibleButton(status, 'Send another message').click();
+                    assert(shownIn(form) && fieldByLabel(form, 'Full name').value === '', 'Send another message does not bring back an empty form');
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'Contact page — with a form service set up: the button shows Sending… and can\'t be double-sent; success thanks the visitor, failure keeps the form and shows the email to use',
+            'live execution (data-endpoint set and fetch stubbed inside the iframe)',
+            async () => {
+                const frame = await loadPage('../pages/contact.html');
+                try {
+                    const win = frame.contentWindow, doc = frame.contentDocument;
+                    const form = doc.querySelector('main form');
+                    form.setAttribute('data-endpoint', 'https://forms.example.test/f/abc');
+                    let calls = 0, release;
+                    win.fetch = () => { calls++; return new Promise(r => { release = r; }); };
+                    fillContactForm(doc);
+                    const btn = visibleButton(form, 'Send message →');
+                    btn.click();
+                    assert(btn.disabled && /sending/i.test(btn.textContent), `While sending the button shows "${btn.textContent}" (disabled: ${btn.disabled})`);
+                    btn.click(); form.requestSubmit();
+                    assert(calls === 1, `The message was sent ${calls} times`);
+                    release({ ok: false, status: 500 });
+                    await new Promise(r => setTimeout(r, 50));
+                    assert(shownIn(form), 'The form vanished after a failed send');
+                    assert(fieldByLabel(form, 'Message').value.length > 0, 'The visitor\'s message was lost after a failed send');
+                    const alertEl = [...form.querySelectorAll('[role="alert"]')].find(shownIn);
+                    assert(alertEl && /amsaforthenation@gmail\.com/.test(alertEl.textContent), 'No visible error with the email address to use instead');
+                    assert(!btn.disabled && accName(btn) === 'send message →', `After failing the button is "${btn.textContent}" (disabled: ${btn.disabled})`);
+                    win.fetch = () => Promise.resolve({ ok: true });
+                    btn.click();
+                    await new Promise(r => setTimeout(r, 50));
+                    const status = doc.querySelector('main [role="status"]');
+                    assert(!shownIn(form) && shownIn(status), 'No confirmation after a successful send');
+                    assert(/Thank you, Test\b/.test(status.textContent) && status.textContent.includes('parent@example.com'), `Confirmation: "${status.textContent.replace(/\s+/g, ' ').trim()}"`);
+                } finally { frame.remove(); }
+            }
+        );
+
+        await test(
+            'Contact page — on a phone nothing is wider than the screen, the heading is below the fixed header, and the map card and form are visible',
+            'live execution (iframe at 390px wide)',
+            async () => {
+                const frame = await loadPage('../pages/contact.html', 390, 844);
+                try {
+                    const win = frame.contentWindow, doc = frame.contentDocument;
+                    const errors = [];
+                    win.addEventListener('error', e => errors.push(e.message));
+                    await new Promise(r => setTimeout(r, 300));
+                    assert(doc.documentElement.scrollWidth <= win.innerWidth, `The page scrolls sideways (${doc.documentElement.scrollWidth}px wide on a ${win.innerWidth}px screen)`);
+                    const header = doc.querySelector('nav.navbar').getBoundingClientRect();
+                    const crumb = doc.querySelector('main nav[aria-label="Breadcrumb"]').getBoundingClientRect();
+                    assert(crumb.top >= header.bottom, `The breadcrumb (top ${crumb.top}) is hidden under the header (bottom ${header.bottom})`);
+                    assert(visibleLinks(doc.querySelector('main'), 'Get directions').length === 1, 'Get directions is not visible on a phone');
+                    assert(visibleButton(doc.querySelector('main form'), 'Send message →'), 'The Send button is not visible on a phone');
+                    win.dispatchEvent(new win.Event('resize'));
+                    await new Promise(r => setTimeout(r, 200));
+                    assert(errors.length === 0, `Errors: ${errors.join('; ')}`);
+                } finally { frame.remove(); }
+            }
+        );
+
         // ─── Render results ──────────────────────────────────────────────────────
         render();
     </script>

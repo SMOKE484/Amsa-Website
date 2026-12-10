@@ -1,314 +1,159 @@
-/* Contact Page Styles */
-:root {
-  --red: #e64a2e;
-  --yellow: #f7b731;
-  --teal: #44c0b6;
-  --navy: #2e5c89;
-  --light: #f9f9f9;
-  --dark: #333333;
+/* =========================================================
+   AMSA Contact page
+   Colours: navy #0B1B3F (main), deep teal #006B6B (accent), logo red #FF0110 (map pin)
+   Fonts:   Unbounded (headings), Manrope (text), Caveat (handwriting)
+   Classes start with "ct-" (plus draw / plane / flap / letter / spark for the animations).
+   The header and footer are the shared ones (scripts/components.js, styling/index.css).
+   Phones: everything below 760px wide (bottom of this file).
+   ========================================================= */
+
+:root { --ct-navy: #0B1B3F; --ct-muted: #33405E; --ct-teal: #006B6B; --ct-bg: #E9E8E5; --ct-bg-2: #F4F3F0; --ct-red: #B3261E;
+  --ct-hdr-h: 80px;   /* height of the fixed site header (styling/index.css) */ }
+
+.ct-body { margin: 0; background: var(--ct-bg); color: var(--ct-navy); font-family: Manrope, system-ui, sans-serif; }
+.ct-body *, .ct-body *::before, .ct-body *::after { box-sizing: border-box; }
+.ct-main a { color: var(--ct-navy); }
+.ct-main a:hover { color: var(--ct-teal); }
+.ct-teal { color: var(--ct-teal); }
+.ct-page { position: relative; overflow: hidden; }   /* hides the plane while it is off-screen */
+
+/* ---------- Buttons ---------- */
+.ct-btn { display: inline-block; text-decoration: none; border-radius: 999px; font: 700 13px Manrope, sans-serif; letter-spacing: 1.5px; transition: transform .2s, background .2s, color .2s; cursor: pointer; }
+.ct-btn:hover { transform: translateY(-2px); }
+.ct-btn-solid { background: var(--ct-navy); color: #fff !important; padding: 16px 26px; border: none; }
+.ct-btn-solid:hover { background: var(--ct-teal); }
+.ct-btn-outline { border: 1.5px solid var(--ct-navy); color: var(--ct-navy); padding: 14.5px 24px; }
+.ct-btn-outline:hover { background: var(--ct-navy); color: #fff !important; }
+.ct-btn-sm { font-size: 12px; padding: 12px 18px; }
+.ct-btn-outline.ct-btn-sm { padding: 10.5px 16px; }
+
+/* ---------- Top section ---------- */
+.ct-hero { max-width: 1360px; margin: 0 auto; padding: calc(var(--ct-hdr-h) + 56px) 40px 72px; display: flex; flex-wrap: wrap; align-items: center; gap: 56px; }
+.ct-hero-copy { flex: 1 1 480px; min-width: 0; display: flex; flex-direction: column; gap: 24px; }
+.ct-crumb { font: 500 12px Manrope, sans-serif; letter-spacing: 3px; color: var(--ct-muted); }
+.ct-crumb a { color: var(--ct-muted) !important; text-decoration: none; }
+.ct-h1 { margin: 0; font: 800 60px/1.02 Unbounded, sans-serif; letter-spacing: -1px; }
+.ct-lead { margin: 0; max-width: 500px; font-size: 18px; line-height: 1.65; color: var(--ct-muted); }
+.ct-ctas { display: flex; flex-wrap: wrap; gap: 12px; padding-top: 8px; }
+.ct-hero-art { flex: 1 1 460px; min-width: 0; }
+#ct-art { position: relative; width: 100%; max-width: 600px; margin-left: auto; aspect-ratio: 3 / 2; }
+
+/* ---------- Drawing animations (lines draw like a pen, letters ink in one by one) ---------- */
+.draw .ln { stroke-dasharray: 1; stroke-dashoffset: 1; opacity: 0; }
+.draw .ch { fill-opacity: 0; }
+.draw .pin, .draw .pulse { opacity: 0; }
+.draw.go .ln { animation: ct-pen var(--t) ease-out var(--d) forwards; }
+.draw.go .ch { animation: ct-ink .45s ease-out var(--c) forwards; }
+.draw.go .pin { animation: ct-drop .7s cubic-bezier(.3, 1.6, .5, 1) var(--d) forwards; }
+.draw.go .pulse { transform-box: fill-box; transform-origin: center; animation: ct-ring 2s ease-out 3.6s infinite; }
+@keyframes ct-pen { from { opacity: 1; stroke-dashoffset: 1; } to { opacity: 1; stroke-dashoffset: 0; } }
+@keyframes ct-ink { to { fill-opacity: 1; } }
+@keyframes ct-drop { from { opacity: 0; transform: translateY(-70px); } to { opacity: 1; transform: none; } }
+@keyframes ct-ring { 0% { opacity: .8; transform: scale(.6); } 100% { opacity: 0; transform: scale(2.4); } }
+
+/* ---------- The 11-second envelope loop ----------
+   0-14%   flap flips open      14-28%  letter rises and folds into the plane
+   28-80%  plane flies (see .plane below)   80-89%  flap snaps shut   85-94%  sparkles */
+.flap { transform-box: view-box; transform-origin: 145px 250px; }
+.flapBack { transform: scaleY(0); }
+.letter { transform-box: view-box; transform-origin: 145px 262px; }
+.spark { opacity: 0; transform-box: fill-box; transform-origin: center; }
+.go .flapFront { animation: ct-flap-front 11s ease-in-out 2s infinite; }
+.go .flapBack { animation: ct-flap-back 11s ease-in-out 2s infinite; }
+.go .letter { animation: ct-letter 11s ease-in-out 2s infinite; }
+.go .spark { animation: ct-spark 11s ease-out 2s infinite; }
+@keyframes ct-flap-front { 0%, 6% { transform: scaleY(1); } 10%, 80% { transform: scaleY(0); } 86% { transform: scaleY(1.12); } 89%, 100% { transform: scaleY(1); } }
+@keyframes ct-flap-back { 0%, 10% { transform: scaleY(0); } 14%, 76% { transform: scaleY(1); } 80%, 100% { transform: scaleY(0); } }
+@keyframes ct-letter { 0%, 14% { transform: none; opacity: 1; } 24% { transform: translateY(-72px); opacity: 1; } 28% { transform: translateY(-80px) scale(.15) rotate(-25deg); opacity: 0; } 29%, 100% { transform: none; opacity: 0; } }
+@keyframes ct-spark { 0%, 85% { opacity: 0; transform: scale(.3); } 88% { opacity: 1; transform: scale(1.2); } 94%, 100% { opacity: 0; transform: scale(1); } }
+
+/* The plane follows a motion path that contact.js builds from the envelope's position and the screen width */
+.plane { position: absolute; left: 0; top: 0; width: 58px; height: 40px; offset-anchor: center; offset-rotate: auto; opacity: 0; pointer-events: none; z-index: 6; }
+.plane.fly { animation: ct-fly 11s cubic-bezier(.45, .05, .4, 1) 2s infinite; }
+@keyframes ct-fly {
+  0%, 26.9% { offset-distance: 0%; opacity: 0; transform: scale(.4); }
+  28% { offset-distance: 0%; opacity: 1; transform: scale(1); }
+  80% { offset-distance: 100%; opacity: 1; transform: scale(.7); }
+  81%, 100% { offset-distance: 100%; opacity: 0; transform: scale(.4); }
 }
 
-/* Hero Section (Matches About/Programs style) */
-.contact-hero {
-  padding: 160px 0 80px;
-  background: linear-gradient(135deg, var(--navy) 0%, #1a3a5f 100%);
-  color: white;
-  text-align: center;
-  position: relative;
-  overflow: hidden;
+/* ---------- Sections ---------- */
+.ct-sec { padding: 96px 40px; }
+.ct-sec-top0 { padding-top: 0; }
+.ct-alt { background: var(--ct-bg-2); border-top: 1px solid rgba(11, 27, 63, .08); }
+.ct-wrap { max-width: 1280px; margin: 0 auto; display: flex; flex-direction: column; gap: 32px; }
+.ct-row { flex-direction: row; flex-wrap: wrap; gap: 24px; align-items: stretch; }
+.ct-sec-head { display: flex; flex-direction: column; gap: 12px; }
+.ct-eyebrow { font: 500 12px Manrope, sans-serif; letter-spacing: 3px; color: var(--ct-teal); }
+.ct-h2 { margin: 0; font: 800 40px/1.05 Unbounded, sans-serif; letter-spacing: -.5px; }
+.ct-panel { min-width: 0; padding: 44px 40px; border-radius: 28px; }
+
+/* ---------- Contact information card ---------- */
+.ct-info { position: relative; overflow: hidden; flex: 1 1 360px; background: var(--ct-navy); color: #fff; display: flex; flex-direction: column; gap: 32px; }
+.ct-info-mark { position: absolute; right: -40px; bottom: -40px; width: 260px; opacity: .07; pointer-events: none; }
+.ct-info-head { position: relative; display: flex; flex-direction: column; gap: 10px; }
+.ct-info-head h2 { margin: 0; font: 800 26px Unbounded, sans-serif; }
+.ct-info-head p { margin: 0; font-size: 16px; line-height: 1.6; color: #C9D1E3; }
+.ct-info .clink { color: #5FD3CC !important; }
+.ct-info .clink:hover { color: #fff !important; }
+.ct-follow { position: relative; margin-top: auto; padding-top: 24px; border-top: 1px solid rgba(255, 255, 255, .15); display: flex; flex-direction: column; gap: 14px; }
+.ct-follow > span { font: 500 12px Manrope, sans-serif; letter-spacing: 2px; color: #9FB0CF; }
+.ct-info .soc { color: #fff !important; transition: background .2s, border-color .2s; }
+.ct-info .soc:hover { background: var(--ct-teal); border-color: var(--ct-teal) !important; }
+
+/* ---------- Form ---------- */
+.ct-form-panel { flex: 1.4 1 480px; background: #fff; border: 1px solid rgba(11, 27, 63, .1); }
+#ct-form { display: flex; flex-direction: column; gap: 22px; }
+#ct-form[hidden] { display: none; }
+.ct-form-head { display: flex; flex-direction: column; gap: 8px; }
+.ct-form-head h2, .ct-done h2 { margin: 0; font: 800 26px Unbounded, sans-serif; }
+.ct-form-head p { margin: 0; font-size: 15px; color: var(--ct-muted); }
+.ct-two { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 22px; }
+.ct-field { display: flex; flex-direction: column; gap: 8px; }
+.ct-field label { font: 700 14px Manrope, sans-serif; }
+.ct-field input, .ct-field select, .ct-field textarea { width: 100%; min-height: 52px; padding: 14px 16px; border-radius: 14px; border: 1.5px solid rgba(11, 27, 63, .2); background: #fff; color: var(--ct-navy); font: 500 16px Manrope, sans-serif; outline: none; transition: border-color .2s, box-shadow .2s; }
+.ct-field select { cursor: pointer; }
+.ct-field textarea { resize: vertical; min-height: 140px; }
+.ct-field input:focus, .ct-field select:focus, .ct-field textarea:focus { border-color: var(--ct-teal); box-shadow: 0 0 0 4px rgba(0, 107, 107, .15); }
+.ct-field [aria-invalid="true"] { border-color: var(--ct-red); }
+.ct-err { font-size: 13px; color: var(--ct-red); }
+.ct-submit { align-self: flex-start; min-height: 52px; padding: 16px 30px; font-size: 14px; }
+.ct-submit[disabled] { opacity: .6; cursor: wait; transform: none; }
+.ct-send-error { margin: 0; font-size: 14px; color: var(--ct-red); }
+.ct-done { min-height: 100%; display: flex; flex-direction: column; align-items: flex-start; justify-content: center; gap: 16px; }
+.ct-done[hidden] { display: none; }
+.ct-done p { margin: 0; font-size: 16px; line-height: 1.6; color: var(--ct-muted); }
+.ct-done-help[hidden] { display: none; }
+.ct-done-help a, .ct-send-error a { color: var(--ct-teal) !important; font-weight: 700; }
+.ct-done-icon { width: 64px; height: 64px; border-radius: 50%; background: #E6EFEF; color: var(--ct-teal); display: flex; align-items: center; justify-content: center; }
+.ct-again { min-height: 44px; padding: 10px 18px; border: 1.5px solid rgba(11, 27, 63, .25); border-radius: 999px; background: transparent; color: var(--ct-navy); font: 700 12px Manrope, sans-serif; letter-spacing: 1.5px; cursor: pointer; }
+
+/* ---------- Find us ---------- */
+.ct-map { position: relative; border-radius: 28px; overflow: hidden; background: #FAF9F7; border: 1px solid rgba(11, 27, 63, .1); }
+.ct-map-art { position: relative; width: 100%; aspect-ratio: 19 / 9; min-height: 320px; }
+.ct-map-frame { display: block; width: 100%; aspect-ratio: 19 / 9; min-height: 320px; border: 0; }
+.ct-mapcard { position: absolute; left: 24px; top: 24px; max-width: 340px; padding: 22px 24px; border-radius: 20px; background: #fff; box-shadow: 0 20px 40px rgba(11, 27, 63, .12); display: flex; flex-direction: column; gap: 8px; }
+.ct-mapcard strong { font: 800 16px Unbounded, sans-serif; }
+.ct-mapcard span { font-size: 14px; line-height: 1.5; color: var(--ct-muted); }
+.ct-mapcard-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+
+/* ---------- Reduce motion: everything shown finished, no flight ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .draw .ln { stroke-dashoffset: 0 !important; opacity: 1 !important; animation: none !important; }
+  .draw .ch { fill-opacity: 1 !important; animation: none !important; }
+  .draw .pin { opacity: 1 !important; animation: none !important; }
+  .draw .pulse, .go .flapFront, .go .flapBack, .go .letter, .go .spark, .plane.fly { animation: none !important; }
+  .plane { display: none; }
+  .letter { opacity: 0; }
 }
 
-.contact-hero::before {
-  content: "";
-  position: absolute;
-  top: -50%;
-  left: -10%;
-  width: 500px;
-  height: 500px;
-  background: radial-gradient(circle, rgba(68, 192, 182, 0.1) 0%, transparent 70%);
-  border-radius: 50%;
-}
-
-.contact-hero::after {
-  content: "";
-  position: absolute;
-  bottom: -30%;
-  right: -10%;
-  width: 400px;
-  height: 400px;
-  background: radial-gradient(circle, rgba(230, 74, 46, 0.1) 0%, transparent 70%);
-  border-radius: 50%;
-}
-
-.contact-hero h1 {
-  font-size: 3.5rem;
-  margin-bottom: 20px;
-  position: relative;
-  z-index: 2;
-}
-
-.contact-hero h1 span {
-  color: var(--yellow);
-  position: relative;
-}
-
-.contact-hero h1 span::after {
-  content: "";
-  position: absolute;
-  bottom: 5px;
-  left: 0;
-  width: 100%;
-  height: 8px;
-  background: var(--red);
-  z-index: -1;
-  opacity: 0.8;
-  transform: skewX(-15deg);
-}
-
-.contact-hero p {
-  font-size: 1.2rem;
-  max-width: 600px;
-  margin: 0 auto;
-  opacity: 0.9;
-  position: relative;
-  z-index: 2;
-}
-
-/* Floating Elements Animation */
-.floating-elements {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.floating-element {
-  position: absolute;
-  color: rgba(255, 255, 255, 0.1);
-  font-size: 2.5rem;
-  animation: float 15s infinite ease-in-out;
-}
-
-.floating-element:nth-child(1) { top: 20%; left: 10%; animation-delay: 0s; }
-.floating-element:nth-child(2) { top: 70%; left: 15%; animation-delay: 2s; }
-.floating-element:nth-child(3) { top: 30%; right: 15%; animation-delay: 4s; }
-.floating-element:nth-child(4) { bottom: 20%; right: 10%; animation-delay: 1s; }
-
-@keyframes float {
-  0%, 100% { transform: translateY(0) rotate(0deg); }
-  50% { transform: translateY(-20px) rotate(10deg); }
-}
-
-/* Contact Section Grid */
-.contact-section {
-  padding: 80px 0;
-  background-color: var(--light);
-  margin-top: -40px; /* Slight overlap with hero if desired, or keep 0 */
-}
-
-.contact-grid {
-  display: grid;
-  grid-template-columns: 1fr 1.5fr;
-  gap: 40px;
-  align-items: start;
-}
-
-/* Info Card */
-.contact-info-card {
-  background: var(--navy);
-  color: white;
-  padding: 40px;
-  border-radius: 15px;
-  box-shadow: 0 15px 30px rgba(0, 0, 0, 0.15);
-  position: relative;
-  overflow: hidden;
-}
-
-.contact-info-card::before {
-  content: "";
-  position: absolute;
-  bottom: 0;
-  right: 0;
-  width: 150px;
-  height: 150px;
-  background: var(--teal);
-  opacity: 0.1;
-  border-radius: 100% 0 0 0;
-}
-
-.contact-info-card h2 {
-  font-size: 2rem;
-  margin-bottom: 15px;
-  color: white;
-}
-
-.contact-info-card > p {
-  opacity: 0.8;
-  margin-bottom: 40px;
-}
-
-.info-item {
-  display: flex;
-  align-items: flex-start;
-  margin-bottom: 30px;
-}
-
-.info-icon {
-  width: 50px;
-  height: 50px;
-  background: rgba(255, 255, 255, 0.1);
-  border-radius: 50%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  margin-right: 20px;
-  flex-shrink: 0;
-  transition: transform 0.3s ease;
-}
-
-.info-item:hover .info-icon {
-  background: var(--red);
-  transform: scale(1.1);
-}
-
-.info-icon i {
-  font-size: 1.2rem;
-  color: white;
-}
-
-.info-text h3 {
-  font-size: 1.1rem;
-  margin-bottom: 5px;
-  color: var(--yellow);
-}
-
-.info-text p {
-  margin: 0;
-  font-size: 1rem;
-}
-
-.sub-text {
-  font-size: 0.85rem !important;
-  opacity: 0.7;
-  margin-top: 5px !important;
-}
-
-/* Social Icons in Contact Card */
-.social-connect {
-  margin-top: 40px;
-  border-top: 1px solid rgba(255, 255, 255, 0.1);
-  padding-top: 20px;
-}
-
-.social-connect h3 {
-  font-size: 1.1rem;
-  margin-bottom: 15px;
-}
-
-.contact-info-card .social-icons {
-  justify-content: flex-start;
-}
-
-.contact-info-card .social-link:hover {
-  background: var(--yellow);
-  color: var(--navy);
-}
-
-/* Form Card */
-.contact-form-card {
-  background: white;
-  padding: 40px;
-  border-radius: 15px;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.05);
-}
-
-.contact-form-card h2 {
-  color: var(--navy);
-  margin-bottom: 30px;
-  font-size: 2rem;
-}
-
-.form-group {
-  margin-bottom: 25px;
-}
-
-.form-group label {
-  display: block;
-  margin-bottom: 8px;
-  color: var(--dark);
-  font-weight: 600;
-  font-size: 0.95rem;
-}
-
-.form-control {
-  width: 100%;
-  padding: 12px 15px;
-  border: 2px solid #eee;
-  border-radius: 8px;
-  font-family: inherit;
-  font-size: 1rem;
-  transition: all 0.3s ease;
-  background-color: #fcfcfc;
-}
-
-.form-control:focus {
-  outline: none;
-  border-color: var(--teal);
-  background-color: white;
-  box-shadow: 0 0 0 4px rgba(68, 192, 182, 0.1);
-}
-
-textarea.form-control {
-  resize: vertical;
-  min-height: 120px;
-}
-
-.contact-form-card .btn-primary {
-  width: 100%;
-  padding: 15px;
-  font-size: 1.1rem;
-}
-
-/* Map Section */
-.map-section {
-  padding: 0 0 80px 0;
-  background-color: var(--light);
-  text-align: center;
-}
-
-.map-section h2 {
-  color: var(--navy);
-  margin-bottom: 30px;
-  font-size: 2rem;
-}
-
-.map-container {
-  border-radius: 15px;
-  overflow: hidden;
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.1);
-  border: 5px solid white;
-}
-
-/* Responsive Design */
-@media (max-width: 992px) {
-  .contact-grid {
-    grid-template-columns: 1fr;
-    gap: 50px;
-  }
-  
-  .contact-hero {
-    padding: 140px 0 60px;
-  }
-}
-
-@media (max-width: 768px) {
-  .contact-hero h1 {
-    font-size: 2.5rem;
-  }
-  
-  .contact-info-card, .contact-form-card {
-    padding: 30px 20px;
-  }
+/* =================== Phones (760px and narrower) =================== */
+@media (max-width: 760px) {
+  .ct-hero { padding: calc(var(--ct-hdr-h) + 24px) 20px 40px; gap: 24px; }
+  .ct-h1 { font-size: 34px; }
+  .ct-h2 { font-size: 28px; }
+  .ct-sec { padding: 56px 20px; }
+  .ct-sec-top0 { padding-top: 0; }
+  .ct-panel { padding: 28px 22px; }
+  .ct-mapcard { position: static; max-width: none; margin: 0; border-radius: 0; box-shadow: none; border-top: 1px solid rgba(11, 27, 63, .1); }
 }
